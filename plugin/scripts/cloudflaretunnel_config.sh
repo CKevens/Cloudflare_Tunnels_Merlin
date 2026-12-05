@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.3
+VERSION=1.0.4
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -59,17 +59,20 @@ dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
 # 通知（cloudflare-notify）：上线 / 离线推送
-# 接口：GET https://ntfy.588816.xyz/send?token=...&title=...&content=...
-# 传输：不依赖 command -v —— 软件中心经 Web/CGI 触发脚本时 PATH 常被裁剪，
-#       command -v 会误报“缺少 curl/wget”（官方 base.sh 的 http_response 就靠 curl，
-#       证明固件里 curl 一定存在，只是 PATH 找不到）。改为按绝对路径候选逐个直试，
-#       谁可执行就用谁，任一成功即返回；全部失败才写错误日志。
-#       候选覆盖：/koolshare/bin 官方目录 + 系统常见路径 + busybox + PATH 兜底。
-#       cloudflare-notify 的推送渠道（企微/钉钉/飞书/Bark 等）在其网页后台配置，
-#       插件只负责把消息发到 /send，由服务端分发，插件不关心渠道。
+# 接口：GET http://ntfy.588816.xyz/send?token=...&title=...&content=...
+# 传输设计要点（踩坑总结）：
+#   1) 软件中心经 Web/CGI 触发脚本时 PATH 被裁剪、系统时间可能未同步，
+#      HTTPS 证书校验会失败 —— 因此主用 http 明文（Cloudflare 侧已验证可用），
+#      彻底绕开证书/时间问题；curl 仍加 -k、wget 加 --no-check-certificate 兜底。
+#   2) 不依赖 command -v 判断工具是否存在，只用 [ -x ] 直接测可执行文件，
+#      按绝对路径逐个直试，谁可执行就用谁。
+#   3) 分级诊断：分别记录“找到的客户端”与“请求是否失败”，避免把
+#      “工具存在但请求失败”误报成“缺少客户端”。
+#   cloudflare-notify 的推送渠道（企微/钉钉/飞书/Bark 等）在其网页后台配置，
+#   插件只把消息发到 /send，由服务端分发，插件不关心渠道。
 # 去重：上次推送的连接状态写入 /tmp，仅在状态翻转时通知，避免看门狗刷屏。
 # ---------------------------------------------------------------------------
-NOTIFY_URL="https://ntfy.588816.xyz/send"
+NOTIFY_URL="http://ntfy.588816.xyz/send"
 NOTIFY_STATE=/tmp/${NAME}.notify_state
 NOTIFY_SOURCE="${NAME}"
 
@@ -78,25 +81,44 @@ urlencode() {
     printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
 }
 
-# 用 HTTP 客户端请求一个 URL：按候选逐个直试，成功即返回 0。
-# $1 = 完整 URL。所有参数在构造 URL 时已 urlencode，无需客户端再做编码。
+# 用 HTTP 客户端请求 URL。$1=完整 URL。成功返回 0，失败返回 1。
+# 诊断写入 _http_diag，供 send_notify 输出，区分“未找到工具”与“请求失败”。
 http_get() {
     _url="$1"
-    # curl 候选（含 base.sh 前置的 /koolshare/bin，官方软件中心自带）
+    _http_diag=""
+    _found=""
+
+    # 可执行候选（绝对路径优先，最后用 PATH 里的裸命令名）
     for _c in /koolshare/bin/curl /usr/bin/curl /bin/curl curl; do
-        command -v "$_c" >/dev/null 2>&1 || [ -x "$_c" ] || continue
-        "$_c" -s -m 15 -o /dev/null "$_url" >/dev/null 2>&1 && return 0
+        [ -x "$_c" ] || continue
+        _found="$_found curl($_c)"
+        if "$_c" -k -s -m 15 -o /dev/null "$_url" >/dev/null 2>&1; then
+            _http_diag="OK via $_c"; return 0
+        fi
+        _http_diag="curl($_c)请求失败"
     done
-    # wget 候选
     for _w in /usr/bin/wget /bin/wget /sbin/wget wget; do
-        command -v "$_w" >/dev/null 2>&1 || [ -x "$_w" ] || continue
-        "$_w" -q -O /dev/null "$_url" >/dev/null 2>&1 && return 0
+        [ -x "$_w" ] || continue
+        _found="$_found wget($_w)"
+        if "$_w" --no-check-certificate -q -O /dev/null "$_url" >/dev/null 2>&1; then
+            _http_diag="OK via $_w"; return 0
+        fi
+        _http_diag="wget($_w)请求失败"
     done
-    # busybox 内建 wget applet（部分固件只有 busybox 主程序，无独立 wget 软链）
     for _b in /bin/busybox /usr/bin/busybox busybox; do
-        command -v "$_b" >/dev/null 2>&1 || [ -x "$_b" ] || continue
-        "$_b" wget -q -O /dev/null "$_url" >/dev/null 2>&1 && return 0
+        [ -x "$_b" ] || continue
+        _found="$_found busybox($_b)"
+        if "$_b" wget --no-check-certificate -q -O /dev/null "$_url" >/dev/null 2>&1; then
+            _http_diag="OK via busybox($_b)"; return 0
+        fi
+        _http_diag="busybox($_b) wget请求失败"
     done
+
+    if [ -z "$_found" ]; then
+        _http_diag="未找到任何可执行客户端;PATH=$PATH"
+    else
+        _http_diag="客户端存在但请求失败:$_found;PATH=$PATH"
+    fi
     return 1
 }
 
@@ -112,7 +134,7 @@ send_notify() {
     _q="${_q}&source=$(urlencode "$NOTIFY_SOURCE")"
     http_get "${NOTIFY_URL}?${_q}" && return 0
 
-    dbg "通知发送失败：所有 HTTP 客户端候选均不可用（PATH=$PATH）"
+    dbg "通知发送失败：$_http_diag"
     return 1
 }
 
@@ -399,7 +421,7 @@ case "$_flag" in
         elif send_notify "Cloudflare Tunnel 测试消息" "如果你收到这条消息，说明通知配置正确。时间 $(date '+%F %T')。"; then
             dbg "测试通知已发送"
         else
-            dbg "测试通知发送失败：请检查 Token / 网络（详见上方 HTTP 客户端诊断日志）"
+            dbg "测试通知发送失败：请检查 Token / 网络（上方“通知发送失败”行含详细诊断）"
         fi
         ;;
     *)  # 兜底：任何情况都回调，避免前端等待
