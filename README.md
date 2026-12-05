@@ -13,13 +13,13 @@
 
 ## 功能特性
 
+- **官方包形态**：遵循 ASUSGO softcenter 规范——`/_api/` 前后端通信、`<module>_config.sh` 服务脚本、dbus 单一配置源、`/_temp/` 日志读取、`/tmp/upload/` 日志落盘、S98 软链自启。
 - **开箱即用**：内置 armv7l 静态二进制，不写 `/opt`、不调用 `opkg`，无外部依赖。
-- **凭证安全**：Token 写入 600 权限凭证文件，通过 `--token-file` 传递，不进入进程命令行；Web 配置回显转义、请求带 CSRF 缓解。
+- **凭证安全**：Token 写入 600 权限凭证文件，通过 `--token-file` 传递，不进入进程命令行。
 - **断线自愈**：看门狗（cron 每 2 分钟）检查进程与隧道状态，异常时自动重启，带冷却退避避免重启风暴。
 - **状态可视**：Web 页展示 `HEALTHY` / `CONNECTING` / `ERROR` / `DOWN` 连通性徽标与版本信息。
-- **空间保护**：日志默认上限 2MB（保留尾部 500 行），启动与每次自检都会检查并轮转，避免写满 JFFS。
-- **稳健启动**：等待系统时间同步与网络就绪后再启动；进程身份校验防止 PID 复用误判。
-- **升级友好**：覆盖安装保留已保存的 Token、开关等配置，无需重新填写。
+- **空间保护**：日志默认上限 2MB（保留尾部 500 行），启动与每次自检都会检查并轮转。
+- **稳健启动**：进程身份校验防止 PID 复用误判；覆盖安装保留已保存的 Token、开关等配置。
 
 ## 仓库结构
 
@@ -27,21 +27,21 @@
 
 ```
 .
-└── plugin/                               # 插件源码
+└── plugin/                               # 插件源码（官方包形态）
     ├── .valid                            # 平台标记（hnd）
+    ├── version                           # 纯文本版本号
     ├── config.json                       # 插件元数据
     ├── config.json.js                    # 软件中心元数据
-    ├── install.sh                        # 安装/卸载入口
+    ├── install.sh                        # 安装入口（base.sh / platform_test）
     ├── uninstall.sh                      # 独立卸载入口
     ├── bin/
     │   └── cloudflared-linux-arm         # 内置 armv7l 静态二进制
     ├── scripts/
-    │   └── cloudflaretunnel.sh           # 控制脚本
+    │   └── cloudflaretunnel_config.sh    # 服务/控制脚本
     ├── webs/
     │   └── Module_cloudflaretunnel.asp   # Web 管理页面
-    ├── init.d/
-    │   └── S99cloudflaretunnel.sh        # 开机自启
-    ├── res/                              # 图标 / CSS / JS
+    ├── res/
+    │   └── icon-cloudflaretunnel.png     # 菜单图标
     └── README.md                         # 插件详细说明
 ```
 
@@ -49,7 +49,7 @@
 
 1. 从 [Releases 页面](https://github.com/CKevens/Cloudflare_Tunnels_Merlin/releases) 下载最新版 `cloudflaretunnel.tar.gz`（约 18MB）。
 2. 路由器 Web 管理页 → 软件中心 → 本地安装 → 选择该包。
-3. 安装后在「Cloudflare Tunnel」页面启用插件，粘贴 Cloudflare Zero Trust 的隧道 Token，点「保存并应用」。
+3. 安装后在「Cloudflare Tunnel」页面启用插件，粘贴 Cloudflare Zero Trust 的隧道 Token，点「提交」，按需「重启」。
 4. 页面连通性徽标显示 `HEALTHY`，或 Cloudflare 面板隧道状态显示 HEALTHY，即配置成功。
 5. 看门狗自动驻留（cron 每 2 分钟），隧道中断后自动恢复；日志自动轮转，无需人工干预。
 
@@ -66,15 +66,14 @@
 ### 命令行控制
 
 ```sh
-/koolshare/scripts/cloudflaretunnel.sh start|stop|restart|status|health|check|log 100|config|version
+/koolshare/scripts/cloudflaretunnel_config.sh start|stop|restart|check
 ```
 
-- `health`：输出隧道连通性（HEALTHY / CONNECTING / ERROR / UNKNOWN / DOWN）。
 - `check`：执行一次看门狗检查（供 cron 调用，异常自动重启，同时轮转日志）。
-- `status`：含 `TUNNEL=`、`VERSION=` 字段，便于脚本化监控。
+- 运行状态写入 dbus：`cloudflaretunnel_status` / `cloudflaretunnel_tunnel` / `cloudflaretunnel_last_act`。
 
 详细配置与排错见 [plugin/README.md](plugin/README.md)。各版本的具体变更见 [Releases](https://github.com/CKevens/Cloudflare_Tunnels_Merlin/releases)。
 
 ## 说明
 
-插件按 ASUSGO/koolshare softcenter 通用规范实现（`/koolshare` 路径 + dbus 配置）。不同固件的 cgi 接口可能略有差异，如遇 Web 页按钮无反应，请按实际固件调整 asp 中的接口地址。
+插件按 ASUSGO/koolshare softcenter 官方规范实现（`/koolshare` 路径 + dbus 单一配置源 + `/_api/` 通信 + `/tmp/upload/` 日志 + S98 软链自启）。
