@@ -10,8 +10,8 @@
 #                            tunnelUNKNOWN / tunnelCONNECTING / manuINFO(测试)
 #
 # 配置（仅一个，DBus 单一数据源）：
-#   cloudflaretunnel_notify_token = cloudflare-notify 的 SEND_TOKEN
-#   留空则不推送。插件自动发往 https://ntfy.588816.xyz/send?token=...
+#   cloudflaretunnel_notify_token = 通知平台的 SEND_TOKEN
+#   留空则不推送。插件自动发往下方 CT_SEND_URL 端点。
 #
 # 设计要点（对照官方 routerhook_sender.sh / pushplus_check.sh）：
 #   - 裸 curl，零 command -v / [ -x ] 前置探测（同款固件 base.sh 已证明 curl 可用）
@@ -27,8 +27,26 @@ CT_SEND_URL="https://ntfy.588816.xyz/send"
 CT_SEND_SOURCE="cloudflaretunnel"
 
 # 纯 shell URL 编码：逐字节转 %XX（od 是 busybox 标配，无需 python/perl）
+# 关键修复：部分 busybox 的 od 即使带 -An 也会在每行输出地址前缀（形如
+# "0000000 37 33 31 61 ..."）。若直接 tr+sed，前缀会被当成字节编成
+# %00%00%00%0...，服务端收到错误 token → 401 invalid token（已实测复现）。
+# 这里先剥离可能的地址前缀，再做编码。
 _ct_urlencode() {
-    printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
+    printf '%s' "$1" \
+        | od -An -tx1 -v 2>/dev/null \
+        | sed -e 's/^[[:space:]]*[0-9A-Fa-f]\{6,\}[[:space:]][[:space:]]*//' \
+        | tr -d ' \t\n' \
+        | sed 's/../%&/g'
+}
+
+# URL query 值编码：仅 [A-Za-z0-9_.-] 安全字符裸传（hex / base64url token
+# 都属于此类），其余（中文标题/正文等）才做 %XX 编码。
+# 好处：token 不再经过 od 编码链路，从根本上规避 busybox od 差异导致的 401。
+_ct_urlparam() {
+    case "$1" in
+        *[!A-Za-z0-9_.-]*) _ct_urlencode "$1" ;;
+        *) printf '%s' "$1" ;;
+    esac
 }
 
 # 去除首尾空白（空格/Tab/CR/LF）——Web 表单复制粘贴最易把 token 带脏，导致 401
@@ -92,7 +110,7 @@ cloudflaretunnel_send_msg() {
         return 0
     fi
 
-    _url="${CT_SEND_URL}?token=$(_ct_urlencode "$_tok")&title=$(_ct_urlencode "$_title")&content=$(_ct_urlencode "$_content")&source=$(_ct_urlencode "$CT_SEND_SOURCE")&type=$(_ct_urlencode "$_msg_type")"
+    _url="${CT_SEND_URL}?token=$(_ct_urlparam "$_tok")&title=$(_ct_urlparam "$_title")&content=$(_ct_urlparam "$_content")&source=$(_ct_urlparam "$CT_SEND_SOURCE")&type=$(_ct_urlparam "$_msg_type")"
 
     _out="/tmp/${NAME:-cloudflaretunnel}.snd_out.$$"
     _errfile="/tmp/${NAME:-cloudflaretunnel}.snd_err.$$"
