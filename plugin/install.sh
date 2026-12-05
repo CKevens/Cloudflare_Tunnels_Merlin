@@ -90,6 +90,13 @@ install_now() {
     [ -z "$(dbus get ${module}_notify_token)" ] && dbus set ${module}_notify_token=
     # 旧版 local 模式迁移为唯一支持的 remote（不落 conf，模式不再作为用户选项）
     [ "$(dbus get ${module}_mode)" = "local" ] && dbus remove ${module}_mode
+    # 清理历史脏值：Token 为 base64，不含空白/控制字符。复制粘贴常带入换行或
+    # 首尾空格，被固件 httpdb 原样写进 /_api/ 响应会导致前端 JSON.parse 报
+    # "Bad control character in string literal"。覆盖安装时主动剔除。
+    for _k in token notify_token; do
+        _v=$(dbus get ${module}_${_k} 2>/dev/null)
+        [ -n "$_v" ] && dbus set ${module}_${_k}="$(printf '%s' "$_v" | tr -d '\r\n\t' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    done
     dbus set ${module}_version="${PLVER}"
 
     # 软件中心菜单注册：决定插件能否在列表显示并定位到 Web 页面
