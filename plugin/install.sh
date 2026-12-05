@@ -81,6 +81,7 @@ install_now() {
     [ -z "$(dbus get ${module}_token)" ]     && dbus set ${module}_token=
     [ -z "$(dbus get ${module}_loglevel)" ]  && dbus set ${module}_loglevel=info
     [ -z "$(dbus get ${module}_extra)" ]     && dbus set ${module}_extra=
+    [ -z "$(dbus get ${module}_notify_token)" ] && dbus set ${module}_notify_token=
     # 旧版 local 模式迁移为唯一支持的 remote（不落 conf，模式不再作为用户选项）
     [ "$(dbus get ${module}_mode)" = "local" ] && dbus remove ${module}_mode
     dbus set ${module}_version="${PLVER}"
