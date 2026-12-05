@@ -37,7 +37,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.1
+VERSION=1.0.2
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -131,7 +131,7 @@ is_running() {
     return 0
 }
 
-# 隧道连通性检测（v1.0.1 重构）
+# 隧道连通性检测（v1.0.2 重构）
 #
 # 核心原则：区分「隧道本身是否连通」与「后端 origin 服务是否可达」——
 #   * 隧道连通 = cloudflared 到 Cloudflare 边缘的连接，由 "Registered tunnel connection" 证明。
