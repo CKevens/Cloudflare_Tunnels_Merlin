@@ -32,6 +32,7 @@ stop_and_clean() {
           /koolshare/webs/Module_${module}.asp \
           /koolshare/init.d/S98${module}.sh \
           /koolshare/bin/cloudflared \
+          /koolshare/bin/cloudflared-linux-arm \
           /koolshare/res/icon-${module}.png \
           /koolshare/res/${module}.css \
           /koolshare/res/${module}.js
