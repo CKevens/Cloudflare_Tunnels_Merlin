@@ -18,6 +18,11 @@ var _mod = 'cloudflaretunnel';
 // E() 由 general.js 提供；此处兜底，避免个别固件缺失
 if (typeof E === 'undefined') { E = function(id){ return document.getElementById(id); }; }
 
+// 返回软件中心（官方写法）
+function reload_Soft_Center(){
+    location.href = "/Main_Soft_center.asp";
+}
+
 function init(){
     show_menu(menu_hook);
     get_dbus();
@@ -133,8 +138,11 @@ function get_log(){
 <tr><td align="left" valign="top">
 <table width="760px" border="0" cellpadding="5" cellspacing="0" class="FormTitle" id="FormTitle">
 <tr><td bgcolor="#4D595D" valign="top">
-    <div class="formfonttitle">Cloudflare Tunnel <span id="ct_version" class="ct-hint"></span></div>
-    <div style="margin:10px 5px;" class="splitLine"></div>
+    <div style="float:left;" class="formfonttitle">Cloudflare Tunnel <span id="ct_version" class="ct-hint"></span></div>
+    <div style="float:right; width:15px; height:25px;margin-top:10px">
+        <img id="return_btn" onclick="reload_Soft_Center();" align="right" style="cursor:pointer;position:absolute;margin-left:-30px;margin-top:-25px;" title="返回软件中心" src="/images/backprev.png" onMouseOver="this.src='/images/backprevclick.png'" onMouseOut="this.src='/images/backprev.png'"></img>
+    </div>
+    <div style="margin:10px 5px; clear:both;" class="splitLine"></div>
 
     <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable">
         <tr>
