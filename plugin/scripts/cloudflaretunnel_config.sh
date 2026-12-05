@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.0
+VERSION=1.1.0
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -56,6 +56,66 @@ if [ -f "$CLOUDFLARED" ] && [ ! -x "$CLOUDFLARED" ]; then
 fi
 
 dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
+
+# ---------------------------------------------------------------------------
+# 通知（cloudflare-notify）：上线 / 离线推送
+# 接口：GET https://ntfy.588816.xyz/send?token=...&title=...&content=...
+# 安全：token 与消息全部写入 600 权限的 curl 配置文件，用 -K 读取，
+#       不出现在进程命令行（ps 不可见），与隧道 Token 的保护方式一致。
+# 去重：上次推送的连接状态写入 /tmp，仅在状态翻转时通知，避免看门狗刷屏。
+# ---------------------------------------------------------------------------
+NOTIFY_URL="https://ntfy.588816.xyz/send"
+NOTIFY_CFG=/tmp/${NAME}.notify.cfg
+NOTIFY_STATE=/tmp/${NAME}.notify_state
+NOTIFY_SOURCE="${NAME}"
+
+send_notify() {
+    _title="$1"
+    _body="$2"
+    [ -n "$cloudflaretunnel_notify_token" ] || return 0
+    command -v curl >/dev/null 2>&1 || { dbg "通知跳过：路由器缺少 curl"; return 1; }
+    umask 077
+    {
+        printf 'url = "%s"\n' "$NOTIFY_URL"
+        printf 'get\n'
+        printf 'silent\n'
+        printf 'show-error\n'
+        printf 'max-time = 15\n'
+        printf 'output = "/dev/null"\n'
+        printf 'data-urlencode = "token=%s"\n' "$cloudflaretunnel_notify_token"
+        printf 'data-urlencode = "title=%s"\n' "$_title"
+        printf 'data-urlencode = "content=%s"\n' "$_body"
+        printf 'data-urlencode = "source=%s"\n' "$NOTIFY_SOURCE"
+    } > "$NOTIFY_CFG"
+    chmod 600 "$NOTIFY_CFG" 2>/dev/null
+    curl -K "$NOTIFY_CFG" >/dev/null 2>&1
+    _rc=$?
+    rm -f "$NOTIFY_CFG"
+    return $_rc
+}
+
+# 连接状态翻转时推送：ONLINE=隧道健康，OFFLINE=进程掉线/隧道异常
+notify_on_state() {
+    [ -n "$cloudflaretunnel_notify_token" ] || return 0
+    _prev=$(cat "$NOTIFY_STATE" 2>/dev/null)
+    case "$1" in
+        ONLINE)
+            [ "$_prev" = "ONLINE" ] && return 0
+            echo ONLINE > "$NOTIFY_STATE"
+            send_notify "Cloudflare Tunnel 已上线" "隧道连接已恢复（HEALTHY），时间 $(date '+%F %T')。"
+            dbg "通知：隧道上线"
+            ;;
+        OFFLINE)
+            [ "$_prev" = "OFFLINE" ] && return 0
+            echo OFFLINE > "$NOTIFY_STATE"
+            # 首次运行（无历史状态）只初始化，不推送“离线”，避免刚安装就误报
+            [ -z "$_prev" ] && return 0
+            send_notify "Cloudflare Tunnel 已离线" "隧道断开或进程异常，请检查日志，时间 $(date '+%F %T')。"
+            dbg "通知：隧道离线"
+            ;;
+    esac
+    return 0
+}
 
 # 把运行状态同步进 dbus，前端 GET /_api/cloudflaretunnel 即可一次拿全
 set_state() {
@@ -178,6 +238,8 @@ stop_it() {
     rm -f "$PID_FILE" "$TOKEN_FILE" "$HEALTH_STATE"
     cru d "$CRON_NAME" 2>/dev/null
     set_state "STOPPED" "OFF" "" "已停止"
+    # 主动停止：把通知状态标记为 OFFLINE（已初始化），但不推送——用户主动操作无需打扰
+    echo OFFLINE > "$NOTIFY_STATE"
     dbg "已停止"
 }
 
@@ -201,6 +263,8 @@ watchdog_check() {
         return 0
     fi
     if ! is_running; then
+        # 仅在状态文件已初始化（曾上线过）时推送离线，避免刚安装就误报
+        [ -f "$NOTIFY_STATE" ] && notify_on_state OFFLINE
         if cooldown_ok; then
             dbg "看门狗：进程不存在，重新拉起"
             start_it
@@ -216,11 +280,13 @@ watchdog_check() {
     case "$_h" in
         HEALTHY)
             rm -f "$HEALTH_STATE"
+            notify_on_state ONLINE
             ;;
         DOWN)
             :   # is_running 已确认进程存在，属瞬时竞态
             ;;
         *)
+            notify_on_state OFFLINE
             _bad=$(cat "$HEALTH_STATE" 2>/dev/null)
             case "$_bad" in ''|*[!0-9]*) _bad=0 ;; esac
             _bad=$((_bad + 1))
@@ -286,6 +352,16 @@ case "$_flag" in
             set_state "STOPPED" "$( [ "$cloudflaretunnel_enable" = "1" ] && echo DOWN || echo OFF )" "" "未运行"
         fi
         http_response "$_id"
+        ;;
+    7)  # 测试通知：立即推送一条测试消息
+        http_response "$_id"
+        if [ -z "$cloudflaretunnel_notify_token" ]; then
+            dbg "测试通知失败：未填写通知 Token"
+        elif send_notify "Cloudflare Tunnel 测试消息" "如果你收到这条消息，说明通知配置正确。时间 $(date '+%F %T')。"; then
+            dbg "测试通知已发送"
+        else
+            dbg "测试通知发送失败：请检查 Token / 网络 / curl"
+        fi
         ;;
     *)  # 兜底：任何情况都回调，避免前端等待
         http_response "$_id"
