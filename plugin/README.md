@@ -19,7 +19,7 @@
 - **凭证安全**：Token 写入 600 权限文件，经 `--token-file` 传递，不进入进程命令行（避免被 `ps` 窃取）。
 - **断线自愈**：看门狗 cron 每 2 分钟执行 `check`，进程退出或隧道持续不健康时自动重启（带 5 分钟冷却）；`is_running` 校验进程名防 PID 复用误判。
 - **隧道健康检测**：Web 页展示 `HEALTHY` / `CONNECTING` / `ERROR` / `DOWN` 徽标。
-- **上线 / 离线通知**：填入 cloudflare-notify 的 `SEND_TOKEN` 后，隧道恢复 HEALTHY 与掉线/异常各推送一次（状态未变化不重复）；照抄 RouterHook 在同款固件的做法，直接调用 `curl` 发 `GET /send`（HTTPS），curl 不可用时回退 wget / busybox wget，中文经 URL 编码；推送渠道（企微 / 钉钉 / 飞书 / Bark 等）在 cloudflare-notify 网页后台配置；提供“测试通知”按钮。留空则不推送。
+- **状态通知**：两种配置方式二选一——①填「通知 Webhook URL」可接任意服务（cloudflare-notify `/send?token=`、RouterHook 兼容端点 `/api/routerhook/<event>`、方糖 `/<key>.send`、企微群机器人等，消息以 title/content/text/desp/source 参数附加）；②仅填「通知 Token」自动对接 cloudflare-notify。上线 / 离线 / 状态未知 / 异常 / 连接中均推送，状态未变化不重复。发送用裸 `curl`（照抄 RouterHook，零前置探测），curl 不可用时回退 wget / busybox wget；通过 HTTP 状态码 + 响应体校验送达，失败日志显示具体原因，杜绝“假成功”。推送渠道（企微 / 钉钉 / 飞书 / Bark 等）在 cloudflare-notify 网页后台配置；提供“测试通知”按钮。留空则不推送。
 - **空间保护**：日志默认上限 2MB（保留尾部 500 行），`start` 与每次 `check` 都轮转。
 - **仅远程 Token 模式**：只实现 remotely-managed tunnel。
 
