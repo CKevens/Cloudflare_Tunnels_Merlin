@@ -36,7 +36,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.1.0
+VERSION=1.1.1
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -61,7 +61,7 @@ dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
 # 状态通知（上线 / 离线 / 异常）——发送实现在 cloudflaretunnel_sender.sh
-# 这里只负责：状态翻转判定 + 组装消息 + 调用 sender。仅 cloudflare-notify 单平台。
+# 这里只负责：状态翻转判定 + 组装消息 + 调用 sender。单通知平台。
 # ---------------------------------------------------------------------------
 NOTIFY_STATE=/tmp/${NAME}.notify_state
 
@@ -95,11 +95,11 @@ notify_on_state() {
 # 测试通知：manuINFO（对齐官方手动推送事件名）
 test_notify() {
     if ! _notify_configured; then
-        dbg '测试通知失败：请先填写 cloudflare-notify 的 SEND_TOKEN 并“提交”'
+        dbg '测试通知失败：请先填写通知平台的 SEND_TOKEN 并“提交”'
         return 1
     fi
     if cloudflaretunnel_send_msg manuINFO 'Cloudflare Tunnel 测试消息' "如果你收到这条消息，说明通知配置正确。时间 $(date '+%F %T')。"; then
-        dbg '测试通知成功：服务端已确认接收（'$_ct_last_diag'），请查看 cloudflare-notify 收件箱'
+        dbg '测试通知成功：服务端已确认接收（'$_ct_last_diag'），请查看通知平台收件箱'
         return 0
     fi
     dbg "测试通知失败：$_ct_last_diag"
