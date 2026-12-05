@@ -54,6 +54,7 @@ function get_dbus(){
             E(_mod + '_loglevel').value = dbus[_mod + '_loglevel'] || 'info';
             E(_mod + '_extra').value    = dbus[_mod + '_extra'] || '';
             E(_mod + '_notify_token').value = dbus[_mod + '_notify_token'] || '';
+            E(_mod + '_notify_url').value   = dbus[_mod + '_notify_url'] || '';
             E('ct_version').textContent = '当前版本：' + (dbus[_mod + '_version'] || '');
             E('ct_last_act').textContent = dbus[_mod + '_last_act'] || '暂无记录';
             render_state(dbus[_mod + '_status'], dbus[_mod + '_tunnel']);
@@ -107,6 +108,7 @@ function collect_fields(){
     f[_mod + '_loglevel']  = E(_mod + '_loglevel').value;
     f[_mod + '_extra']     = E(_mod + '_extra').value;
     f[_mod + '_notify_token'] = E(_mod + '_notify_token').value;
+    f[_mod + '_notify_url']   = E(_mod + '_notify_url').value;
     return f;
 }
 
@@ -182,10 +184,23 @@ function get_log(){
             <td><input id="cloudflaretunnel_extra" class="input_ss_table" style="width:420px" placeholder="例如 --edge-ip-version 4"></td>
         </tr>
         <tr>
+            <th>通知方式</th>
+            <td>
+                <div class="ct-hint" style="margin:0 0 4px;"><b>二选一</b>：填「通知 Webhook URL」可接任意服务；或使用下方「通知 Token」自动对接 cloudflare-notify。两者都填时优先用 Webhook URL。留空则不推送。</div>
+            </td>
+        </tr>
+        <tr>
+            <th>通知 Webhook URL</th>
+            <td>
+                <input id="cloudflaretunnel_notify_url" class="input_ss_table" style="width:420px" type="text" autocomplete="off" placeholder="https://.../send 或 RouterHook / 方糖 / 企业微信群机器人 URL">
+                <div class="ct-hint">任意完整 URL：cloudflare-notify 的 <code>/send?token=...</code>、RouterHook 兼容端点 <code>/api/routerhook/manuINFO</code>、方糖 <code>/&lt;key&gt;.send</code>、企微群机器人等。消息自动以 title/content/text/desp/source 参数附加。</div>
+            </td>
+        </tr>
+        <tr>
             <th>通知 Token</th>
             <td>
-                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="cloudflare-notify 的 SEND_TOKEN">
-                <div class="ct-hint">留空则不推送。填入后：隧道上线（HEALTHY）与掉线/异常各推送一次；状态未变化不重复推送。推送服务：cloudflare-notify。</div>
+                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="仅 cloudflare-notify 的 SEND_TOKEN">
+                <div class="ct-hint">简化方式：只填 SEND_TOKEN 即自动发往 cloudflare-notify。上线 / 离线 / 状态未知 / 异常都会推送，状态未变化不重复；消息送达会在日志里显示 HTTP 状态码。</div>
             </td>
         </tr>
     </table>
