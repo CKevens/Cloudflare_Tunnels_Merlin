@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.7
+VERSION=1.0.8
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -62,15 +62,15 @@ dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 # 两种配置方式（二选一，notify_url 优先）：
 #   A) 通知 Token：仅填 cloudflare-notify 的 SEND_TOKEN，自动拼
 #      GET https://ntfy.588816.xyz/send?token=&title=&content=
-#   B) 完整 Webhook URL：填任意 URL（cloudflare-notify 的 /send、RouterHook
-#      兼容端点 /api/routerhook/<event>、方糖 /<key>.send、企业微信群机器人、
-#      或任意第三方 webhook），本插件把消息作为 title/content/text/desp/source
-#      查询参数追加，由服务端自行取用。
-# 传输（照抄 RouterHook 在同款固件上验证可用的做法）：直接执行裸 curl，
-#   不做 command -v / [ -x ] 前置探测，不加 -k / --no-check-certificate。
-# 关键修复：curl 对 HTTP 401/403/404/500 默认仍返回 0（假成功），因此必须用
-#   -f 让 HTTP 错误返回非 0，并解析响应体确认成功标志（ok:true / errcode:0 /
-#   success / "code":0），任一满足才算送达；失败时把服务端响应写进日志。
+#   B) 完整 Webhook URL：按 URL 自动识别渠道，不再一律 GET+query：
+#      - 企业微信群机器人（qyapi.weixin.qq.com/cgi-bin/webhook/send）
+#        → POST JSON {"msgtype":"text","text":{"content":...}}（实测 errcode:0）
+#      - 钉钉群机器人（oapi.dingtalk.com/robot/send）→ POST JSON text
+#      - 飞书群机器人（open.feishu.cn/.../webhook）→ POST JSON text
+#      - cloudflare-notify / RouterHook / 方糖 / 其他 URL → GET + query 参数
+# 传输：直接执行裸 curl，不做 command -v 前置探测，不加 -k（同款固件已验证）。
+# 关键：curl 对 HTTP 401/500 默认仍返回 0（假成功），必须同时校验 HTTP 2xx
+#   和响应体成功标志（ok:true / errcode:0 / success / "code":0）。
 # ---------------------------------------------------------------------------
 NOTIFY_DEFAULT_URL="https://ntfy.588816.xyz/send"
 NOTIFY_STATE=/tmp/${NAME}.notify_state
@@ -79,6 +79,11 @@ NOTIFY_SOURCE="${NAME}"
 # 纯 shell URL 编码：逐字节转 %XX（od 是 busybox 标配，无需 python/perl）
 urlencode() {
     printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
+}
+
+# JSON 字符串转义：避免标题/正文中的引号、反斜杠破坏 JSON 结构
+json_escape() {
+    printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | tr '\r\n' '  '
 }
 
 # 去除字符串首尾空白（含空格、Tab、CR/LF）——Web 表单复制粘贴常带入首尾空格，
@@ -141,7 +146,7 @@ http_get() {
 
     # 1) curl：裸命令。不用 -f（会丢弃错误响应体），改用 -w 捕获 HTTP 状态码，
     #    再结合响应体成功标志判断——这样 401 的 {"ok":false,"error":...} 能记进日志。
-    _codefile="${NAME}.code.$$"
+    _codefile="/tmp/${NAME}.code.$$"
     curl -s -m 15 -o "$_out" -w '%{http_code}' "$_url" >"$_codefile" 2>>"$_errfile"
     _crc=$?
     _httpcode=$(cat "$_codefile" 2>/dev/null | tr -d '\r\n')
@@ -155,6 +160,13 @@ http_get() {
     _cresp=$(sed -n '1p' "$_out" 2>/dev/null | tr -d '\r' | cut -c1-160)
     _http_resp="$_cresp"
     _http_diag="curl失败[HTTP ${_httpcode:-?} ${_cerr:-}] 响应[${_cresp:-空}]"
+
+    # curl 已连通（含 4xx/5xx 业务失败）时无需再试 wget，避免日志被三种客户端刷屏。
+    # 仅当 curl 完全没拿到 HTTP 状态（000 = 命令不存在 / DNS / TLS / 网络失败）才兜底。
+    case "$_httpcode" in
+        000|'') : ;;
+        *) rm -f "$_out" "$_errfile"; return 1 ;;
+    esac
 
     # 2) wget：裸命令（curl 不可用时的兜底），wget 遇 HTTP 4xx 返回非 0
     : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
@@ -180,38 +192,91 @@ http_get() {
     [ -z "$_http_resp" ] && _http_resp="$_bresp"
     _http_diag="${_http_diag}; busybox wget失败[${_berr:-HTTP或响应校验失败}] 响应[${_bresp:-空}]"
 
-    _http_diag="${_http_diag}; PATH=$PATH"
+    case "$_httpcode" in
+        000|'') _http_diag="${_http_diag}；域名解析/网络/TLS 失败，建议改用企业微信群机器人 Webhook URL（国内直连）" ;;
+    esac
     rm -f "$_out" "$_errfile"
     return 1
 }
 
-# 构造 webhook URL 并发送。模式 A=token，模式 B=完整 URL。
+# POST JSON：企业微信 / 钉钉 / 飞书群机器人只接受 POST JSON，不能套用 GET+query。
+# 与 http_get 一样校验 HTTP 2xx + 响应体成功标志，避免假成功。
+http_post_json() {
+    _url="$1"
+    _payload="$2"
+    _http_diag=""
+    _http_resp=""
+    _out="/tmp/${NAME}.http_out.$$"
+    _errfile="/tmp/${NAME}.http_err.$$"
+    _codefile="/tmp/${NAME}.code.$$"
+    : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
+
+    curl -s -m 15 -o "$_out" -w '%{http_code}' \
+        -H 'Content-Type: application/json' -d "$_payload" "$_url" \
+        >"$_codefile" 2>>"$_errfile"
+    _crc=$?
+    _httpcode=$(cat "$_codefile" 2>/dev/null | tr -d '\r\n')
+    rm -f "$_codefile"
+    case "$_httpcode" in 2??) _codeok=1 ;; *) _codeok=0 ;; esac
+    if [ $_crc -eq 0 ] && [ $_codeok -eq 1 ] && _notify_resp_ok "$_out"; then
+        _http_diag="OK via curl POST JSON (HTTP $_httpcode)"
+        rm -f "$_out" "$_errfile"; return 0
+    fi
+    _cerr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _cresp=$(sed -n '1p' "$_out" 2>/dev/null | tr -d '\r' | cut -c1-160)
+    _http_resp="$_cresp"
+    _http_diag="POST JSON失败[HTTP ${_httpcode:-?} ${_cerr:-}] 响应[${_cresp:-空}]"
+    case "$_httpcode" in
+        000|'') _http_diag="${_http_diag}；域名解析/网络/TLS 失败，建议改用企业微信群机器人 Webhook URL（国内直连）" ;;
+    esac
+    rm -f "$_out" "$_errfile"
+    return 1
+}
+
+# 构造 webhook URL 并发送。模式 A=token，模式 B=完整 URL（按域名自动识别渠道）。
 send_notify() {
     _title="$1"
     _body="$2"
     _enc_title=$(urlencode "$_title")
     _enc_body=$(urlencode "$_body")
     _enc_src=$(urlencode "$NOTIFY_SOURCE")
+    _tok_mask=""
+    _sent=1
 
     if [ -n "$cloudflaretunnel_notify_url" ]; then
-        # 模式 B：完整 Webhook URL。智能追加分隔符与通用参数。
         _base=$(trim "$cloudflaretunnel_notify_url")
         case "$_base" in
-            *\?*) _sep='&' ;;
-            *)    _sep='?' ;;
+            *qyapi.weixin.qq.com*|*oapi.dingtalk.com*)
+                # 企业微信 / 钉钉群机器人：只接受 POST JSON
+                _json="{\"msgtype\":\"text\",\"text\":{\"content\":\"$(json_escape "$_title")\n$(json_escape "$_body")\"}}"
+                http_post_json "$_base" "$_json" && _sent=0
+                ;;
+            *feishu.cn*)
+                # 飞书群机器人：POST JSON（字段名为 msg_type）
+                _json="{\"msg_type\":\"text\",\"content\":{\"text\":\"$(json_escape "$_title")\n$(json_escape "$_body")\"}}"
+                http_post_json "$_base" "$_json" && _sent=0
+                ;;
+            *)
+                # cloudflare-notify / RouterHook / 方糖 / 任意 GET webhook
+                case "$_base" in
+                    *\?*) _sep='&' ;;
+                    *)    _sep='?' ;;
+                esac
+                _url="${_base}${_sep}title=${_enc_title}&content=${_enc_body}&text=${_enc_title}&desp=${_enc_body}&source=${_enc_src}"
+                http_get "$_url" && _sent=0
+                ;;
         esac
-        _url="${_base}${_sep}title=${_enc_title}&content=${_enc_body}&text=${_enc_title}&desp=${_enc_body}&source=${_enc_src}"
-        _tok_mask=""
     elif [ -n "$cloudflaretunnel_notify_token" ]; then
         # 模式 A：cloudflare-notify SEND_TOKEN（先去首尾空白，避免复制粘贴污染）
         _tok=$(trim "$cloudflaretunnel_notify_token")
         _tok_mask=$(mask_token "$_tok")
         _url="${NOTIFY_DEFAULT_URL}?token=$(urlencode "$_tok")&title=${_enc_title}&content=${_enc_body}&source=${_enc_src}"
+        http_get "$_url" && _sent=0
     else
         return 0   # 未配置通知，静默跳过
     fi
 
-    http_get "$_url" && return 0
+    [ "$_sent" -eq 0 ] && return 0
     # 401 invalid token：打印脱敏后的实际 Token，便于用户核对是否填对/是否带空格
     case "$_http_resp" in
         *'invalid token'*|*'invalid_token'*|*'Unauthorized'*)
@@ -537,7 +602,7 @@ case "$_flag" in
     7)  # 测试通知：立即推送一条测试消息（校验送达，不再假成功）
         http_response "$_id"
         if ! _notify_configured; then
-            dbg "测试通知失败：请填写通知 Token 或完整 Webhook URL"
+            dbg "测试通知失败：请填写通知 Token 或完整 Webhook URL（推荐企业微信群机器人，国内直连不经过 Cloudflare Workers）"
         elif send_notify "Cloudflare Tunnel 测试消息" "如果你收到这条消息，说明通知配置正确。时间 $(date '+%F %T')。"; then
             dbg "测试通知成功：服务端已确认接收（$_http_diag），请查看推送渠道"
         else
