@@ -3,7 +3,7 @@
     "module": "cloudflaretunnel",
     "name": "Cloudflare Tunnel",
     "display_name": "Cloudflare Tunnel",
-    "version": "1.1.4",
+    "version": "1.0.0",
     "author": "CKevens",
     "homepage": "https://github.com/CKevens/Cloudflare_Tunnels_Merlin",
     "category": 2,
