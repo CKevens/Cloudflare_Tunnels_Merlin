@@ -19,7 +19,7 @@
 - **凭证安全**：Token 写入 600 权限文件，经 `--token-file` 传递，不进入进程命令行（避免被 `ps` 窃取）。
 - **断线自愈**：看门狗 cron 每 2 分钟执行 `check`，进程退出或隧道持续不健康时自动重启（带 5 分钟冷却）；`is_running` 校验进程名防 PID 复用误判。
 - **隧道健康检测**：Web 页展示 `HEALTHY` / `CONNECTING` / `ERROR` / `DOWN` 徽标。
-- **状态通知**：两种配置方式二选一——①填「通知 Webhook URL」：企业微信 / 钉钉 / 飞书群机器人自动识别为 POST JSON（企微链路已实测送达，国内直连不依赖 Cloudflare Workers），cloudflare-notify `/send?token=`、RouterHook 端点、方糖 `/<key>.send` 等走 GET + title/content/text/desp/source 参数；②仅填「通知 Token」自动对接 cloudflare-notify。上线 / 离线 / 状态未知 / 异常 / 连接中均推送，状态未变化不重复。发送用裸 `curl`，HTTP 000 时回退 wget / busybox wget；通过 HTTP 2xx + 响应体成功标志双重校验，杜绝“假成功”。提供“测试通知”按钮。留空则不推送。
+- **状态通知**：按 rogsoft 官方 sender 范式实现——独立的 `cloudflaretunnel_sender.sh` 作为公共发送模块，被 `cloudflaretunnel_config.sh` source 调用，用 `msg_type` 区分事件（`tunnelONLINE` / `tunnelOFFLINE` / `tunnelERROR` / `tunnelUNKNOWN` / `tunnelCONNECTING`，测试为 `manuINFO`），成功/失败用 `logger` 记录。仅对接自建 **cloudflare-notify** 单平台：填 `SEND_TOKEN`，插件自动发往 `ntfy.588816.xyz/send`，Token 首尾空白自动清理、401 时日志打印脱敏值供核对。上线 / 离线 / 未知 / 异常 / 连接中按状态翻转推送一次，不刷屏。裸 `curl` 直发（零前置探测），HTTP 2xx + 响应体 `ok:true` 双重校验，杜绝“假成功”。提供“测试通知”按钮。留空则不推送。
 - **空间保护**：日志默认上限 2MB（保留尾部 500 行），`start` 与每次 `check` 都轮转。
 - **仅远程 Token 模式**：只实现 remotely-managed tunnel。
 
@@ -131,8 +131,7 @@ sh /tmp/cloudflaretunnel/install.sh
 | `cloudflaretunnel_token` | 远程隧道 Token（敏感） |
 | `cloudflaretunnel_loglevel` | 日志级别 |
 | `cloudflaretunnel_extra` | 附加启动参数 |
-| `cloudflaretunnel_notify_url` | 通知 Webhook 完整 URL（推荐；企微 / 钉钉 / 飞书自动识别为 POST JSON，其余为 GET） |
-| `cloudflaretunnel_notify_token` | cloudflare-notify 发送 Token（敏感，留空不推送；两者都填时 URL 优先） |
+| `cloudflaretunnel_notify_token` | cloudflare-notify 的 SEND_TOKEN（敏感，留空不推送；通知唯一配置项） |
 | `cloudflaretunnel_status` | 运行状态（脚本写入） |
 | `cloudflaretunnel_tunnel` | 隧道健康状态（脚本写入） |
 
@@ -142,8 +141,8 @@ sh /tmp/cloudflaretunnel/install.sh
 
 ## 八、排错
 
-- **通知 `HTTP 401` + `invalid token`**：填在「通知 Token」里的值不是 cloudflare-notify 线上实际 `SEND_TOKEN`（常见于旧 Token 被轮换、误填隧道 Token 或首尾带空格）。日志会显示脱敏值 `前4...后4(len=N)` 供核对，不会泄露明文。最省事的办法是改用「通知 Webhook URL」填企业微信群机器人地址，不依赖任何 Token。
-- **通知 `HTTP 000`**：路由器到 `ntfy.588816.xyz` 的 DNS / TLS / 链路不通（隧道本身健康也会出现，因为 cloudflared 与 curl 走不同解析路径）。改用企业微信群机器人 Webhook 即可绕开 Cloudflare Workers，国内直连。
+- **通知 `HTTP 401` + `invalid token`**：填的 SEND_TOKEN 不是 cloudflare-notify 线上实际密钥（常见于旧 Token 被轮换、误填隧道 Token 或首尾带空格）。日志会显示脱敏值 `前4...后4(len=N)` 供核对，不会泄露明文；确认后到 cloudflare-notify 后台取正确 SEND_TOKEN 重新填入并“提交”。
+- **通知 `HTTP 000`**：路由器到 `ntfy.588816.xyz` 的 DNS / TLS / 链路不通。此时隧道本身可能仍健康（cloudflared 与 curl 走不同解析路径），请检查路由器的 DNS / 系统时间 / 到该域名的连通性。
 - 面板不健康：查看连通性徽标与日志；常见原因 Token 错、时间不同步、DNS 被劫持。
 - 自动重启过于频繁：调大 `cloudflaretunnel_cooldown`，或检查 Token 是否失效。
 - 看门狗未生效：`cru l` 确认存在 `cloudflaretunnel_watchdog` 任务，且 cron 守护进程在运行。
