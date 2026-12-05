@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.5
+VERSION=1.0.6
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -58,23 +58,21 @@ fi
 dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
-# 通知（cloudflare-notify）：上线 / 离线推送
-# 接口：GET https://ntfy.588816.xyz/send?token=...&title=...&content=...
-# 传输设计（照抄 RouterHook 在同款梅林/ASUSGO 固件上的成熟做法）：
-#   - RouterHook 的 routerhook_check.sh 直接用裸 `curl -s https://...` 与
-#     `curl -H ... -X POST -d ... <https URL>` 推送，在本机固件上工作正常，
-#     证明 curl 就在 PATH 里（/koolshare/bin），且固件 HTTPS/CA/系统时间正常。
-#   - 因此这里也直接执行裸 curl，不做 command -v / [ -x ] 前置探测——
-#     前几版正是被这种探测误判为“缺少客户端”，把可用的 curl 排除了。
-#   - 不加 -k / --no-check-certificate：固件 curl 证书正常；且这两个参数
-#     busybox wget 不支持，会直接报 unrecognized option 退出。
-#   - 用 https：http 会被 Cloudflare 301 跳到 https，busybox wget 不跟随。
-#   - 失败时把每个候选的 stderr 首行与 PATH 写入日志，便于一次定位。
-#   cloudflare-notify 的推送渠道（企微/钉钉/飞书/Bark 等）在其网页后台配置，
-#   插件只把消息发到 /send，由服务端分发，插件不关心渠道。
-# 去重：上次推送的连接状态写入 /tmp，仅在状态翻转时通知，避免看门狗刷屏。
+# 通知（上线 / 离线 / 异常状态推送）
+# 两种配置方式（二选一，notify_url 优先）：
+#   A) 通知 Token：仅填 cloudflare-notify 的 SEND_TOKEN，自动拼
+#      GET https://ntfy.588816.xyz/send?token=&title=&content=
+#   B) 完整 Webhook URL：填任意 URL（cloudflare-notify 的 /send、RouterHook
+#      兼容端点 /api/routerhook/<event>、方糖 /<key>.send、企业微信群机器人、
+#      或任意第三方 webhook），本插件把消息作为 title/content/text/desp/source
+#      查询参数追加，由服务端自行取用。
+# 传输（照抄 RouterHook 在同款固件上验证可用的做法）：直接执行裸 curl，
+#   不做 command -v / [ -x ] 前置探测，不加 -k / --no-check-certificate。
+# 关键修复：curl 对 HTTP 401/403/404/500 默认仍返回 0（假成功），因此必须用
+#   -f 让 HTTP 错误返回非 0，并解析响应体确认成功标志（ok:true / errcode:0 /
+#   success / "code":0），任一满足才算送达；失败时把服务端响应写进日志。
 # ---------------------------------------------------------------------------
-NOTIFY_URL="https://ntfy.588816.xyz/send"
+NOTIFY_DEFAULT_URL="https://ntfy.588816.xyz/send"
 NOTIFY_STATE=/tmp/${NAME}.notify_state
 NOTIFY_SOURCE="${NAME}"
 
@@ -83,82 +81,137 @@ urlencode() {
     printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
 }
 
-# 用 HTTP 客户端请求 URL。$1=完整 URL。成功返回 0，失败返回 1。
-# 诊断写入 _http_diag，供 send_notify 输出。关键：直接执行，不前置探测。
-http_get() {
-    _url="$1"
-    _http_diag=""
-    _errfile="/tmp/${NAME}.http_err.$$"
-
-    # 1) curl：裸命令，靠 PATH 查找，与 RouterHook 完全一致
-    : > "$_errfile" 2>/dev/null
-    curl -s -m 15 -o /dev/null "$_url" 2>>"$_errfile"
-    if [ $? -eq 0 ]; then
-        _http_diag="OK via curl"
-        rm -f "$_errfile"; return 0
-    fi
-    _cerr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
-    _http_diag="curl失败[${_cerr:-无错误信息}]"
-
-    # 2) wget：裸命令（部分固件 curl 不可用时的兜底）
-    : > "$_errfile" 2>/dev/null
-    wget -q -O /dev/null "$_url" 2>>"$_errfile"
-    if [ $? -eq 0 ]; then
-        _http_diag="OK via wget"
-        rm -f "$_errfile"; return 0
-    fi
-    _werr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
-    _http_diag="${_http_diag}; wget失败[${_werr:-无错误信息}]"
-
-    # 3) busybox wget：注意不带 --no-check-certificate（busybox 不支持该参数）
-    : > "$_errfile" 2>/dev/null
-    busybox wget -q -O /dev/null "$_url" 2>>"$_errfile"
-    if [ $? -eq 0 ]; then
-        _http_diag="OK via busybox wget"
-        rm -f "$_errfile"; return 0
-    fi
-    _berr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
-    _http_diag="${_http_diag}; busybox wget失败[${_berr:-无错误信息}]"
-
-    _http_diag="${_http_diag}; PATH=$PATH"
-    rm -f "$_errfile"
+# 判断响应体是否表示发送成功。不同 webhook 成功标志不同，任一命中即可。
+# $1=响应文件路径；成功返回 0。空响应（很多 webhook 返回空 200）视为成功。
+_notify_resp_ok() {
+    _rf="$1"
+    [ -f "$_rf" ] || return 0
+    [ -s "$_rf" ] || return 0                       # 空 body + HTTP 2xx = 成功
+    grep -qiE '"ok"[[:space:]]*:[[:space:]]*true' "$_rf" && return 0
+    grep -qiE '"errcode"[[:space:]]*:[[:space:]]*0([^0-9]|$)' "$_rf" && return 0
+    grep -qiE '"success"[[:space:]]*:[[:space:]]*(true|"success")' "$_rf" && return 0
+    grep -qiE '"code"[[:space:]]*:[[:space:]]*0([^0-9]|$)' "$_rf" && return 0
     return 1
 }
 
+# 用 HTTP 客户端请求 URL，校验 HTTP 状态与响应体。成功返回 0，失败返回 1。
+# 结果诊断写入 _http_diag；响应体首行写入 _http_resp。
+http_get() {
+    _url="$1"
+    _http_diag=""
+    _http_resp=""
+    _out="/tmp/${NAME}.http_out.$$"
+    _errfile="/tmp/${NAME}.http_err.$$"
+    : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
+
+    # 1) curl：裸命令。不用 -f（会丢弃错误响应体），改用 -w 捕获 HTTP 状态码，
+    #    再结合响应体成功标志判断——这样 401 的 {"ok":false,"error":...} 能记进日志。
+    _codefile="${NAME}.code.$$"
+    curl -s -m 15 -o "$_out" -w '%{http_code}' "$_url" >"$_codefile" 2>>"$_errfile"
+    _crc=$?
+    _httpcode=$(cat "$_codefile" 2>/dev/null | tr -d '\r\n')
+    rm -f "$_codefile"
+    case "$_httpcode" in 2??) _codeok=1 ;; *) _codeok=0 ;; esac
+    if [ $_crc -eq 0 ] && [ $_codeok -eq 1 ] && _notify_resp_ok "$_out"; then
+        _http_diag="OK via curl (HTTP $_httpcode)"
+        rm -f "$_out" "$_errfile"; return 0
+    fi
+    _cerr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _cresp=$(sed -n '1p' "$_out" 2>/dev/null | tr -d '\r' | cut -c1-160)
+    _http_resp="$_cresp"
+    _http_diag="curl失败[HTTP ${_httpcode:-?} ${_cerr:-}] 响应[${_cresp:-空}]"
+
+    # 2) wget：裸命令（curl 不可用时的兜底），wget 遇 HTTP 4xx 返回非 0
+    : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
+    wget -q -O "$_out" "$_url" 2>>"$_errfile"
+    if [ $? -eq 0 ] && _notify_resp_ok "$_out"; then
+        _http_diag="OK via wget"
+        rm -f "$_out" "$_errfile"; return 0
+    fi
+    _werr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _wresp=$(sed -n '1p' "$_out" 2>/dev/null | tr -d '\r' | cut -c1-160)
+    [ -z "$_http_resp" ] && _http_resp="$_wresp"
+    _http_diag="${_http_diag}; wget失败[${_werr:-HTTP或响应校验失败}] 响应[${_wresp:-空}]"
+
+    # 3) busybox wget：不带 --no-check-certificate（busybox 不支持该参数）
+    : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
+    busybox wget -q -O "$_out" "$_url" 2>>"$_errfile"
+    if [ $? -eq 0 ] && _notify_resp_ok "$_out"; then
+        _http_diag="OK via busybox wget"
+        rm -f "$_out" "$_errfile"; return 0
+    fi
+    _berr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _bresp=$(sed -n '1p' "$_out" 2>/dev/null | tr -d '\r' | cut -c1-160)
+    [ -z "$_http_resp" ] && _http_resp="$_bresp"
+    _http_diag="${_http_diag}; busybox wget失败[${_berr:-HTTP或响应校验失败}] 响应[${_bresp:-空}]"
+
+    _http_diag="${_http_diag}; PATH=$PATH"
+    rm -f "$_out" "$_errfile"
+    return 1
+}
+
+# 构造 webhook URL 并发送。模式 A=token，模式 B=完整 URL。
 send_notify() {
     _title="$1"
     _body="$2"
-    [ -n "$cloudflaretunnel_notify_token" ] || return 0
+    _enc_title=$(urlencode "$_title")
+    _enc_body=$(urlencode "$_body")
+    _enc_src=$(urlencode "$NOTIFY_SOURCE")
 
-    # 编码后的 URL 含 token，会出现在客户端命令行（短暂、仅推送瞬间）。
-    _q="token=$(urlencode "$cloudflaretunnel_notify_token")"
-    _q="${_q}&title=$(urlencode "$_title")"
-    _q="${_q}&content=$(urlencode "$_body")"
-    _q="${_q}&source=$(urlencode "$NOTIFY_SOURCE")"
-    http_get "${NOTIFY_URL}?${_q}" && return 0
+    if [ -n "$cloudflaretunnel_notify_url" ]; then
+        # 模式 B：完整 Webhook URL。智能追加分隔符与通用参数。
+        _base="$cloudflaretunnel_notify_url"
+        case "$_base" in
+            *\?*) _sep='&' ;;
+            *)    _sep='?' ;;
+        esac
+        _url="${_base}${_sep}title=${_enc_title}&content=${_enc_body}&text=${_enc_title}&desp=${_enc_body}&source=${_enc_src}"
+    elif [ -n "$cloudflaretunnel_notify_token" ]; then
+        # 模式 A：cloudflare-notify SEND_TOKEN
+        _url="${NOTIFY_DEFAULT_URL}?token=$(urlencode "$cloudflaretunnel_notify_token")&title=${_enc_title}&content=${_enc_body}&source=${_enc_src}"
+    else
+        return 0   # 未配置通知，静默跳过
+    fi
 
+    http_get "$_url" && return 0
     dbg "通知发送失败：$_http_diag"
     return 1
 }
 
-# 连接状态翻转时推送：ONLINE=隧道健康，OFFLINE=进程掉线/隧道异常
+# 状态翻转时推送：ONLINE / OFFLINE / UNKNOWN / ERROR / CONNECTING
+# 任一通知方式已配置（token 或完整 URL）才推送；所有状态首次出现也推送，
+# 让用户安装后立刻能验证告警链路是否通畅。
+_notify_configured() {
+    [ -n "$cloudflaretunnel_notify_url" ] || [ -n "$cloudflaretunnel_notify_token" ]
+}
+
 notify_on_state() {
-    [ -n "$cloudflaretunnel_notify_token" ] || return 0
+    _notify_configured || return 0
+    _state="$1"
     _prev=$(cat "$NOTIFY_STATE" 2>/dev/null)
-    case "$1" in
+    [ "$_prev" = "$_state" ] && return 0
+    echo "$_state" > "$NOTIFY_STATE"
+    _ts="$(date '+%F %T')"
+    case "$_state" in
         ONLINE)
-            [ "$_prev" = "ONLINE" ] && return 0
-            echo ONLINE > "$NOTIFY_STATE"
-            send_notify "Cloudflare Tunnel 已上线" "隧道连接已恢复（HEALTHY），时间 $(date '+%F %T')。"
+            send_notify "Cloudflare Tunnel 已上线" "隧道连接已恢复（HEALTHY），时间 $_ts。"
             dbg "通知：隧道上线"
             ;;
         OFFLINE)
-            [ "$_prev" = "OFFLINE" ] && return 0
-            echo OFFLINE > "$NOTIFY_STATE"
-            # 首次运行（无历史状态）只初始化，不推送“离线”，避免刚安装就误报
-            [ -z "$_prev" ] && return 0
-            send_notify "Cloudflare Tunnel 已离线" "隧道断开或进程异常，请检查日志，时间 $(date '+%F %T')。"
+            send_notify "Cloudflare Tunnel 已离线" "隧道断开或进程异常，请检查日志，时间 $_ts。"
             dbg "通知：隧道离线"
+            ;;
+        UNKNOWN)
+            send_notify "Cloudflare Tunnel 状态未知" "进程在运行，但暂未从日志确认隧道已注册连接（UNKNOWN），时间 $_ts。"
+            dbg "通知：隧道状态未知"
+            ;;
+        ERROR)
+            send_notify "Cloudflare Tunnel 认证/运行异常" "日志检测到认证失败或连接错误（ERROR），请检查 Token，时间 $_ts。"
+            dbg "通知：隧道异常"
+            ;;
+        CONNECTING)
+            send_notify "Cloudflare Tunnel 正在连接" "隧道认证成功，正在建立连接（CONNECTING），时间 $_ts。"
+            dbg "通知：隧道连接中"
             ;;
     esac
     return 0
@@ -264,7 +317,14 @@ start_it() {
         # 注册看门狗（cru 为梅林标准命令；先删后加保证幂等）
         cru d "$CRON_NAME" 2>/dev/null
         cru a "$CRON_NAME" "*/2 * * * * /koolshare/scripts/${NAME}_config.sh check >/dev/null 2>&1" 2>/dev/null
-        set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "已启动"
+        _h0="$(health)"
+        set_state "RUNNING" "$_h0" "$(cat "$PID_FILE")" "已启动"
+        # 启动后立即推送当前状态，让用户即时确认告警链路是否通畅
+        case "$_h0" in
+            HEALTHY) notify_on_state ONLINE ;;
+            ERROR)   notify_on_state ERROR ;;
+            UNKNOWN|CONNECTING) notify_on_state "$_h0" ;;
+        esac
     else
         dbg "错误：cloudflared 启动后立即退出，最近日志："
         tail -n 20 "$LOG_FILE" 2>/dev/null | tee -a "$LOG_FILE" >/dev/null 2>&1
@@ -310,8 +370,8 @@ watchdog_check() {
         return 0
     fi
     if ! is_running; then
-        # 仅在状态文件已初始化（曾上线过）时推送离线，避免刚安装就误报
-        [ -f "$NOTIFY_STATE" ] && notify_on_state OFFLINE
+        # 进程掉线即推送 OFFLINE（notify_on_state 内部按状态翻转去重）
+        notify_on_state OFFLINE
         if cooldown_ok; then
             dbg "看门狗：进程不存在，重新拉起"
             start_it
@@ -333,7 +393,9 @@ watchdog_check() {
             :   # is_running 已确认进程存在，属瞬时竞态
             ;;
         *)
-            notify_on_state OFFLINE
+            # 按实际健康状态推送（ERROR/UNKNOWN/CONNECTING 各有独立文案），
+            # notify_on_state 内部按状态翻转去重，不会刷屏。
+            notify_on_state "$_h"
             _bad=$(cat "$HEALTH_STATE" 2>/dev/null)
             case "$_bad" in ''|*[!0-9]*) _bad=0 ;; esac
             _bad=$((_bad + 1))
@@ -417,14 +479,14 @@ case "$_flag" in
         fi
         http_response "$_id"
         ;;
-    7)  # 测试通知：立即推送一条测试消息
+    7)  # 测试通知：立即推送一条测试消息（校验送达，不再假成功）
         http_response "$_id"
-        if [ -z "$cloudflaretunnel_notify_token" ]; then
-            dbg "测试通知失败：未填写通知 Token"
+        if ! _notify_configured; then
+            dbg "测试通知失败：请填写通知 Token 或完整 Webhook URL"
         elif send_notify "Cloudflare Tunnel 测试消息" "如果你收到这条消息，说明通知配置正确。时间 $(date '+%F %T')。"; then
-            dbg "测试通知已发送"
+            dbg "测试通知成功：服务端已确认接收（$_http_diag），请查看推送渠道"
         else
-            dbg "测试通知发送失败：请检查 Token / 网络（上方“通知发送失败”行含详细诊断）"
+            dbg "测试通知失败：$_http_diag"
         fi
         ;;
     *)  # 兜底：任何情况都回调，避免前端等待
