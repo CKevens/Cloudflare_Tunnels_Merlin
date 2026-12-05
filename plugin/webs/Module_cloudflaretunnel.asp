@@ -206,10 +206,10 @@ function get_log(){
             <td><input id="cloudflaretunnel_extra" class="input_ss_table" style="width:420px" placeholder="例如 --edge-ip-version 4"></td>
         </tr>
         <tr>
-            <th>状态通知 Token</th>
+            <th>状态通知 Token（Cloudflare Notify）</th>
             <td>
-                <div class="ct-hint" style="margin:0 0 4px;">填入通知平台的 <code>SEND_TOKEN</code>，隧道上线 / 离线 / 异常 / 连接中等状态翻转时自动推送，状态未变化不重复。留空则不推送。</div>
-                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="通知平台的 SEND_TOKEN">
+                <div class="ct-hint" style="margin:0 0 4px;">对接 <a href="https://github.com/CKevens/cloudflare-notify" target="_blank" rel="noopener">Cloudflare Notify</a>：填入其 <code>SEND_TOKEN</code>，隧道上线 / 离线 / 异常 / 连接中等状态翻转时自动推送，状态未变化不重复。留空则不推送。</div>
+                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="Cloudflare Notify 的 SEND_TOKEN">
                 <div class="ct-hint">Token 仅在请求中使用、不明文回显。填好后点「测试通知」可立即验证是否送达。</div>
             </td>
         </tr>
@@ -224,7 +224,7 @@ function get_log(){
         <input class="button_gen" type="button" onclick="test_notify()" value="测试通知">
         <input class="button_gen" type="button" onclick="clear_log()" value="清除日志">
     </div>
-    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知只保存上方“状态通知 Token”并发送，不会改动隧道配置；日志显示 <code>测试通知成功：服务端已确认接收</code> 才算送达。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
+    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 1 分钟自动检查并自愈。测试通知只保存上方“状态通知 Token（Cloudflare Notify）”并发送，不会改动隧道配置；日志显示 <code>测试通知成功：服务端已确认接收</code> 才算送达。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
 
     <div style="margin:10px 5px;" class="splitLine"></div>
     <div style="margin:8px 0;">隧道连通性：<span id="ct_health" class="ct-badge ct-warn">检测中...</span></div>
