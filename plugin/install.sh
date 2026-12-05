@@ -67,10 +67,16 @@ install_now() {
     cp -f  ${DIR}/bin/cloudflared-linux-arm /koolshare/bin/cloudflared
     rm -f  /koolshare/bin/cloudflared-linux-arm
     cp -f  ${DIR}/uninstall.sh /koolshare/scripts/uninstall_${module}.sh
-    chmod 755 /koolshare/bin/cloudflared /koolshare/scripts/${module}_*.sh 2>/dev/null
+    # 注意：${module}_*.sh 匹配不到 uninstall_${module}.sh（前缀不同），必须单独 chmod。
+    # 否则覆盖安装时 cp -f 保留旧文件权限，卸载脚本若非 755 会导致软件中心无法执行、卸载不掉。
+    chmod 755 /koolshare/bin/cloudflared \
+              /koolshare/scripts/${module}_*.sh \
+              /koolshare/scripts/uninstall_${module}.sh 2>/dev/null
 
-    # 自愈：确保二进制可执行（tar 内权限可能因打包方式丢失执行位）
+    # 自愈：确保二进制与卸载脚本可执行（tar 内权限 / 旧文件权限可能丢失执行位）
     [ -f /koolshare/bin/cloudflared ] && chmod 755 /koolshare/bin/cloudflared 2>/dev/null
+    [ -f /koolshare/scripts/uninstall_${module}.sh ] && \
+        chmod 755 /koolshare/scripts/uninstall_${module}.sh 2>/dev/null
 
     # 开机自启：S98 软链指向 config.sh，固件以 start 参数调用
     [ ! -L "/koolshare/init.d/S98${module}.sh" ] && \
