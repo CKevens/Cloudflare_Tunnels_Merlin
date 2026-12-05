@@ -135,7 +135,12 @@ function stop_it(){ api(4, {}); }                        // 停止
 function restart_it(){ api(5, {}); }                     // 重启
 function clear_log(){ api(2, {}); }                      // 清除日志
 function refresh(){ api(6, {}); }                        // 刷新状态
-function test_notify(){ api(7, collect_fields()); }      // 测试通知（先保存 token）
+// 测试通知只提交通知 Token 一项。切勿用 collect_fields()——那会把隧道 Token、
+// enable 开关等一并写进 dbus，只要某个框未回填就会悄悄清掉隧道配置，
+// 导致隧道失效、状态变 UNKNOWN（真机反馈过）。
+function test_notify(){
+    api(7, { [_mod + '_notify_token']: clean_token(E(_mod + '_notify_token').value) });
+}
 function get_log(){
     $.ajax({
         url: '/_temp/' + _mod + '_log.txt', type: 'GET', dataType: 'html', cache: false,
@@ -203,9 +208,9 @@ function get_log(){
         <tr>
             <th>状态通知 Token</th>
             <td>
-                <div class="ct-hint" style="margin:0 0 4px;">对接自建 <b>cloudflare-notify</b> 平台：填入它的 <code>SEND_TOKEN</code>，隧道上线 / 离线 / 异常 / 连接中等状态翻转时自动推送，状态未变化不重复。留空则不推送。</div>
-                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="cloudflare-notify 的 SEND_TOKEN">
-                <div class="ct-hint">插件自动发往 <code>ntfy.588816.xyz/send</code>，Token 仅在请求中使用、不明文回显。复制粘贴若报 <code>invalid token</code>，日志会打印脱敏值（前4...后4+长度）供核对。点「测试通知」可立即验证。</div>
+                <div class="ct-hint" style="margin:0 0 4px;">填入通知平台的 <code>SEND_TOKEN</code>，隧道上线 / 离线 / 异常 / 连接中等状态翻转时自动推送，状态未变化不重复。留空则不推送。</div>
+                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="通知平台的 SEND_TOKEN">
+                <div class="ct-hint">Token 仅在请求中使用、不明文回显。填好后点「测试通知」可立即验证是否送达。</div>
             </td>
         </tr>
     </table>
@@ -219,7 +224,7 @@ function get_log(){
         <input class="button_gen" type="button" onclick="test_notify()" value="测试通知">
         <input class="button_gen" type="button" onclick="clear_log()" value="清除日志">
     </div>
-    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知会先保存当前填写的配置再发送；日志显示 <code>测试通知成功：服务端已确认接收</code> 才算送达。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
+    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知只保存上方“状态通知 Token”并发送，不会改动隧道配置；日志显示 <code>测试通知成功：服务端已确认接收</code> 才算送达。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
 
     <div style="margin:10px 5px;" class="splitLine"></div>
     <div style="margin:8px 0;">隧道连通性：<span id="ct_health" class="ct-badge ct-warn">检测中...</span></div>
