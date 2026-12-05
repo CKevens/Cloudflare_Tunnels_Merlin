@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.6
+VERSION=1.0.7
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -79,6 +79,41 @@ NOTIFY_SOURCE="${NAME}"
 # 纯 shell URL 编码：逐字节转 %XX（od 是 busybox 标配，无需 python/perl）
 urlencode() {
     printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
+}
+
+# 去除字符串首尾空白（含空格、Tab、CR/LF）——Web 表单复制粘贴常带入首尾空格，
+# 会导致 cloudflare-notify 把 token 判为 invalid token（HTTP 401）。
+trim() {
+    _s="$1"
+    # 去 CR/LF（逐字符，避免依赖 tr -d 的字符类差异）
+    _s=$(printf '%s' "$_s" | tr -d '\r\n')
+    # 去首尾空格与 Tab
+    while :; do
+        case "$_s" in
+            ' '*|'	'*) _s=${_s#?} ;;
+            *) break ;;
+        esac
+    done
+    while :; do
+        case "$_s" in
+            *' '|*'	') _s=${_s%?} ;;
+            *) break ;;
+        esac
+    done
+    printf '%s' "$_s"
+}
+
+# Token 脱敏：仅显示前 4 + 后 4 位与长度，便于用户核对是否填对，但不泄露明文
+mask_token() {
+    _t="$1"
+    _len=${#_t}
+    if [ "$_len" -le 8 ]; then
+        printf '***(len=%s)' "$_len"
+        return
+    fi
+    _head=$(printf '%s' "$_t" | cut -c1-4)
+    _tail=$(printf '%s' "$_t" | tail -c 4)
+    printf '%s...%s(len=%s)' "$_head" "$_tail" "$_len"
 }
 
 # 判断响应体是否表示发送成功。不同 webhook 成功标志不同，任一命中即可。
@@ -160,20 +195,31 @@ send_notify() {
 
     if [ -n "$cloudflaretunnel_notify_url" ]; then
         # 模式 B：完整 Webhook URL。智能追加分隔符与通用参数。
-        _base="$cloudflaretunnel_notify_url"
+        _base=$(trim "$cloudflaretunnel_notify_url")
         case "$_base" in
             *\?*) _sep='&' ;;
             *)    _sep='?' ;;
         esac
         _url="${_base}${_sep}title=${_enc_title}&content=${_enc_body}&text=${_enc_title}&desp=${_enc_body}&source=${_enc_src}"
+        _tok_mask=""
     elif [ -n "$cloudflaretunnel_notify_token" ]; then
-        # 模式 A：cloudflare-notify SEND_TOKEN
-        _url="${NOTIFY_DEFAULT_URL}?token=$(urlencode "$cloudflaretunnel_notify_token")&title=${_enc_title}&content=${_enc_body}&source=${_enc_src}"
+        # 模式 A：cloudflare-notify SEND_TOKEN（先去首尾空白，避免复制粘贴污染）
+        _tok=$(trim "$cloudflaretunnel_notify_token")
+        _tok_mask=$(mask_token "$_tok")
+        _url="${NOTIFY_DEFAULT_URL}?token=$(urlencode "$_tok")&title=${_enc_title}&content=${_enc_body}&source=${_enc_src}"
     else
         return 0   # 未配置通知，静默跳过
     fi
 
     http_get "$_url" && return 0
+    # 401 invalid token：打印脱敏后的实际 Token，便于用户核对是否填对/是否带空格
+    case "$_http_resp" in
+        *'invalid token'*|*'invalid_token'*|*'Unauthorized'*)
+            if [ -n "$_tok_mask" ]; then
+                dbg "通知 Token 无效：当前保存值 $_tok_mask（仅供核对，非明文）；请到 cloudflare-notify 后台确认 SEND_TOKEN，重新填入并“提交”。"
+            fi
+            ;;
+    esac
     dbg "通知发送失败：$_http_diag"
     return 1
 }
@@ -242,10 +288,19 @@ is_running() {
 }
 
 # 隧道连通性启发式检测（读取最近日志的 logfmt 关键字）
+# 关键：只分析 cloudflared 自己输出的 logfmt 行（形如 2026-12-05T12:40:47Z INF ...）。
+# 绝不能把插件写入的中文诊断行（【2026年12月05日 ...】开头）纳入判断——
+# 否则通知失败日志里的 "invalid token" 会被 ERROR 关键字命中，把健康隧道
+# 误判成“认证/运行异常”，进而触发 ERROR 通知再次失败，形成自我污染死循环。
 health() {
     if ! is_running; then echo "DOWN"; return; fi
     [ -f "$LOG_FILE" ] || { echo "UNKNOWN"; return; }
-    _recent=$(tail -n 80 "$LOG_FILE" 2>/dev/null)
+    # 白名单：仅保留 cloudflared 的标准 logfmt 时间戳行，过滤插件诊断行
+    _recent=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' "$LOG_FILE" 2>/dev/null | tail -n 80)
+    if [ -z "$_recent" ]; then
+        # 兼容：若固件 grep -E 不支持 {n} 量词，退化为排除【】中文诊断行
+        _recent=$(grep -v '【' "$LOG_FILE" 2>/dev/null | tail -n 80)
+    fi
     [ -z "$_recent" ] && { echo "UNKNOWN"; return; }
     if echo "$_recent" | grep -qiE 'fatal|authentication failed|failed to dial|invalid.*token|unauthorized'; then
         echo "ERROR"
