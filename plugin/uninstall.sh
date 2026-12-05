@@ -13,6 +13,8 @@ stop_and_clean() {
 
     [ -x /koolshare/scripts/${module}_config.sh ] && \
         sh /koolshare/scripts/${module}_config.sh stop >/dev/null 2>&1
+    # 兜底：按进程名清理残留（手动安装 / 旧 PID 路径不一致时 stop 可能漏掉）
+    killall cloudflared >/dev/null 2>&1
 
     # 清理看门狗 cron（兼容旧版连字符标记与新版 cru 下划线任务名）
     cru d cloudflaretunnel_watchdog >/dev/null 2>&1
