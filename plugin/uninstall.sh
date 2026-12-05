@@ -24,7 +24,8 @@ stop_and_clean() {
         killall -HUP cron 2>/dev/null || killall -HUP crond 2>/dev/null || true
     fi
     rm -f /tmp/cloudflaretunnel.health /tmp/cloudflaretunnel.lastrestart \
-          /tmp/cloudflaretunnel.token /tmp/cloudflaretunnel.pid
+          /tmp/cloudflaretunnel.token /tmp/cloudflaretunnel.pid \
+          /tmp/cloudflaretunnel.notify.cfg /tmp/cloudflaretunnel.notify_state
 
     # 仅删除本插件文件（含 root-only 凭证文件，防止 Token 残留）
     rm -f /koolshare/scripts/${module}_config.sh \
@@ -41,7 +42,7 @@ stop_and_clean() {
     for _k in version install name title description home home_url; do
         dbus remove softcenter_module_${module}_${_k} 2>/dev/null
     done
-    for _k in enable token loglevel extra mode version status tunnel pid last_act log_maxkb unhealthy_min cooldown; do
+    for _k in enable token loglevel extra mode version status tunnel pid last_act log_maxkb unhealthy_min cooldown notify_token; do
         dbus remove ${module}_${_k} 2>/dev/null
     done
 
