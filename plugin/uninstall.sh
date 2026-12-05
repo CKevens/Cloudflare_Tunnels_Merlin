@@ -33,6 +33,7 @@ stop_and_clean() {
     # 3) 仅删除本插件文件（含 root-only 凭证文件，防止 Token 残留）
     #    不删除自身：软件中心卸载流程由框架统一收尾，删除自身可能导致框架报错
     rm -f /koolshare/scripts/${module}_config.sh \
+          /koolshare/scripts/${module}_sender.sh \
           /koolshare/webs/Module_${module}.asp \
           /koolshare/init.d/S98${module}.sh \
           /koolshare/init.d/S99${module}.sh \
