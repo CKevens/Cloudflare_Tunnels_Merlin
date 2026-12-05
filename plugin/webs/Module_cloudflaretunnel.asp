@@ -39,6 +39,7 @@ function get_dbus(){
             E(_mod + '_token').value    = dbus[_mod + '_token'] || '';
             E(_mod + '_loglevel').value = dbus[_mod + '_loglevel'] || 'info';
             E(_mod + '_extra').value    = dbus[_mod + '_extra'] || '';
+            E(_mod + '_notify_token').value = dbus[_mod + '_notify_token'] || '';
             E('ct_version').textContent = '当前版本：' + (dbus[_mod + '_version'] || '');
             E('ct_last_act').textContent = dbus[_mod + '_last_act'] || '暂无记录';
             render_state(dbus[_mod + '_status'], dbus[_mod + '_tunnel']);
@@ -91,6 +92,7 @@ function collect_fields(){
     f[_mod + '_token']     = E(_mod + '_token').value;
     f[_mod + '_loglevel']  = E(_mod + '_loglevel').value;
     f[_mod + '_extra']     = E(_mod + '_extra').value;
+    f[_mod + '_notify_token'] = E(_mod + '_notify_token').value;
     return f;
 }
 
@@ -100,6 +102,7 @@ function stop_it(){ api(4, {}); }                        // 停止
 function restart_it(){ api(5, {}); }                     // 重启
 function clear_log(){ api(2, {}); }                      // 清除日志
 function refresh(){ api(6, {}); }                        // 刷新状态
+function test_notify(){ api(7, collect_fields()); }      // 测试通知（先保存 token）
 function get_log(){
     $.ajax({
         url: '/_temp/' + _mod + '_log.txt', type: 'GET', dataType: 'html', cache: false,
@@ -161,6 +164,13 @@ function get_log(){
             <th>附加参数</th>
             <td><input id="cloudflaretunnel_extra" class="input_ss_table" style="width:420px" placeholder="例如 --edge-ip-version 4"></td>
         </tr>
+        <tr>
+            <th>通知 Token</th>
+            <td>
+                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="cloudflare-notify 的 SEND_TOKEN">
+                <div class="ct-hint">留空则不推送。填入后：隧道上线（HEALTHY）与掉线/异常各推送一次；状态未变化不重复推送。推送服务：cloudflare-notify。</div>
+            </td>
+        </tr>
     </table>
 
     <div class="apply_gen">
@@ -169,9 +179,10 @@ function get_log(){
         <input class="button_gen" type="button" onclick="stop_it()" value="停止">
         <input class="button_gen" type="button" onclick="restart_it()" value="重启">
         <input class="button_gen" type="button" onclick="refresh()" value="刷新状态">
+        <input class="button_gen" type="button" onclick="test_notify()" value="测试通知">
         <input class="button_gen" type="button" onclick="clear_log()" value="清除日志">
     </div>
-    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。</div>
+    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知会先保存当前填写的 Token 再发送。</div>
 
     <div style="margin:10px 5px;" class="splitLine"></div>
     <div style="margin:8px 0;">隧道连通性：<span id="ct_health" class="ct-badge ct-warn">检测中...</span></div>
