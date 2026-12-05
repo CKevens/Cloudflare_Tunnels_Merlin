@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.4
+VERSION=1.0.5
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -59,20 +59,22 @@ dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 
 # ---------------------------------------------------------------------------
 # 通知（cloudflare-notify）：上线 / 离线推送
-# 接口：GET http://ntfy.588816.xyz/send?token=...&title=...&content=...
-# 传输设计要点（踩坑总结）：
-#   1) 软件中心经 Web/CGI 触发脚本时 PATH 被裁剪、系统时间可能未同步，
-#      HTTPS 证书校验会失败 —— 因此主用 http 明文（Cloudflare 侧已验证可用），
-#      彻底绕开证书/时间问题；curl 仍加 -k、wget 加 --no-check-certificate 兜底。
-#   2) 不依赖 command -v 判断工具是否存在，只用 [ -x ] 直接测可执行文件，
-#      按绝对路径逐个直试，谁可执行就用谁。
-#   3) 分级诊断：分别记录“找到的客户端”与“请求是否失败”，避免把
-#      “工具存在但请求失败”误报成“缺少客户端”。
+# 接口：GET https://ntfy.588816.xyz/send?token=...&title=...&content=...
+# 传输设计（照抄 RouterHook 在同款梅林/ASUSGO 固件上的成熟做法）：
+#   - RouterHook 的 routerhook_check.sh 直接用裸 `curl -s https://...` 与
+#     `curl -H ... -X POST -d ... <https URL>` 推送，在本机固件上工作正常，
+#     证明 curl 就在 PATH 里（/koolshare/bin），且固件 HTTPS/CA/系统时间正常。
+#   - 因此这里也直接执行裸 curl，不做 command -v / [ -x ] 前置探测——
+#     前几版正是被这种探测误判为“缺少客户端”，把可用的 curl 排除了。
+#   - 不加 -k / --no-check-certificate：固件 curl 证书正常；且这两个参数
+#     busybox wget 不支持，会直接报 unrecognized option 退出。
+#   - 用 https：http 会被 Cloudflare 301 跳到 https，busybox wget 不跟随。
+#   - 失败时把每个候选的 stderr 首行与 PATH 写入日志，便于一次定位。
 #   cloudflare-notify 的推送渠道（企微/钉钉/飞书/Bark 等）在其网页后台配置，
 #   插件只把消息发到 /send，由服务端分发，插件不关心渠道。
 # 去重：上次推送的连接状态写入 /tmp，仅在状态翻转时通知，避免看门狗刷屏。
 # ---------------------------------------------------------------------------
-NOTIFY_URL="http://ntfy.588816.xyz/send"
+NOTIFY_URL="https://ntfy.588816.xyz/send"
 NOTIFY_STATE=/tmp/${NAME}.notify_state
 NOTIFY_SOURCE="${NAME}"
 
@@ -82,43 +84,44 @@ urlencode() {
 }
 
 # 用 HTTP 客户端请求 URL。$1=完整 URL。成功返回 0，失败返回 1。
-# 诊断写入 _http_diag，供 send_notify 输出，区分“未找到工具”与“请求失败”。
+# 诊断写入 _http_diag，供 send_notify 输出。关键：直接执行，不前置探测。
 http_get() {
     _url="$1"
     _http_diag=""
-    _found=""
+    _errfile="/tmp/${NAME}.http_err.$$"
 
-    # 可执行候选（绝对路径优先，最后用 PATH 里的裸命令名）
-    for _c in /koolshare/bin/curl /usr/bin/curl /bin/curl curl; do
-        [ -x "$_c" ] || continue
-        _found="$_found curl($_c)"
-        if "$_c" -k -s -m 15 -o /dev/null "$_url" >/dev/null 2>&1; then
-            _http_diag="OK via $_c"; return 0
-        fi
-        _http_diag="curl($_c)请求失败"
-    done
-    for _w in /usr/bin/wget /bin/wget /sbin/wget wget; do
-        [ -x "$_w" ] || continue
-        _found="$_found wget($_w)"
-        if "$_w" --no-check-certificate -q -O /dev/null "$_url" >/dev/null 2>&1; then
-            _http_diag="OK via $_w"; return 0
-        fi
-        _http_diag="wget($_w)请求失败"
-    done
-    for _b in /bin/busybox /usr/bin/busybox busybox; do
-        [ -x "$_b" ] || continue
-        _found="$_found busybox($_b)"
-        if "$_b" wget --no-check-certificate -q -O /dev/null "$_url" >/dev/null 2>&1; then
-            _http_diag="OK via busybox($_b)"; return 0
-        fi
-        _http_diag="busybox($_b) wget请求失败"
-    done
-
-    if [ -z "$_found" ]; then
-        _http_diag="未找到任何可执行客户端;PATH=$PATH"
-    else
-        _http_diag="客户端存在但请求失败:$_found;PATH=$PATH"
+    # 1) curl：裸命令，靠 PATH 查找，与 RouterHook 完全一致
+    : > "$_errfile" 2>/dev/null
+    curl -s -m 15 -o /dev/null "$_url" 2>>"$_errfile"
+    if [ $? -eq 0 ]; then
+        _http_diag="OK via curl"
+        rm -f "$_errfile"; return 0
     fi
+    _cerr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _http_diag="curl失败[${_cerr:-无错误信息}]"
+
+    # 2) wget：裸命令（部分固件 curl 不可用时的兜底）
+    : > "$_errfile" 2>/dev/null
+    wget -q -O /dev/null "$_url" 2>>"$_errfile"
+    if [ $? -eq 0 ]; then
+        _http_diag="OK via wget"
+        rm -f "$_errfile"; return 0
+    fi
+    _werr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _http_diag="${_http_diag}; wget失败[${_werr:-无错误信息}]"
+
+    # 3) busybox wget：注意不带 --no-check-certificate（busybox 不支持该参数）
+    : > "$_errfile" 2>/dev/null
+    busybox wget -q -O /dev/null "$_url" 2>>"$_errfile"
+    if [ $? -eq 0 ]; then
+        _http_diag="OK via busybox wget"
+        rm -f "$_errfile"; return 0
+    fi
+    _berr=$(sed -n '1p' "$_errfile" 2>/dev/null | tr -d '\r')
+    _http_diag="${_http_diag}; busybox wget失败[${_berr:-无错误信息}]"
+
+    _http_diag="${_http_diag}; PATH=$PATH"
+    rm -f "$_errfile"
     return 1
 }
 
