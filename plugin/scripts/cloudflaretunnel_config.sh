@@ -30,13 +30,14 @@ CLOUDFLARED=/koolshare/bin/cloudflared
 TOKEN_FILE=/tmp/cloudflaretunnel.token
 PID_FILE=/tmp/cloudflaretunnel.pid
 HEALTH_STATE=/tmp/cloudflaretunnel.health
+REGISTERED_FLAG=/tmp/cloudflaretunnel.registered   # 隧道曾成功注册的持久标记（不随日志滚动丢失）
 RESTART_STAMP=/tmp/cloudflaretunnel.lastrestart
 CRON_NAME=cloudflaretunnel_watchdog
 
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.0
+VERSION=1.0.1
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -79,7 +80,7 @@ notify_on_state() {
     case "$_state" in
         ONLINE)     _mt=tunnelONLINE;    _t='Cloudflare Tunnel 已上线';     _c="隧道连接已恢复（HEALTHY），时间 $_ts。" ;;
         OFFLINE)    _mt=tunnelOFFLINE;   _t='Cloudflare Tunnel 已离线';     _c="隧道断开或进程异常，请检查日志，时间 $_ts。" ;;
-        UNKNOWN)    _mt=tunnelUNKNOWN;   _t='Cloudflare Tunnel 状态未知';   _c="进程在运行，但暂未从日志确认隧道已注册连接（UNKNOWN），时间 $_ts。" ;;
+        UNKNOWN)    _mt=tunnelUNKNOWN;   _t='Cloudflare Tunnel 状态待确认';   _c="进程在运行，暂时未从日志确认隧道注册（可能刚启动或后端服务暂不可达），隧道未重启、会自动恢复，时间 $_ts。" ;;
         ERROR)      _mt=tunnelERROR;     _t='Cloudflare Tunnel 认证/运行异常'; _c="日志检测到认证失败或连接错误（ERROR），请检查隧道 Token，时间 $_ts。" ;;
         CONNECTING) _mt=tunnelCONNECTING; _t='Cloudflare Tunnel 正在连接';  _c="隧道认证成功，正在建立连接（CONNECTING），时间 $_ts。" ;;
         *) return 0 ;;
@@ -130,30 +131,55 @@ is_running() {
     return 0
 }
 
-# 隧道连通性启发式检测（读取最近日志的 logfmt 关键字）
-# 关键：只分析 cloudflared 自己输出的 logfmt 行（形如 2026-12-05T12:40:47Z INF ...）。
-# 绝不能把插件写入的中文诊断行（【2026年12月05日 ...】开头）纳入判断——
-# 否则通知失败日志里的 "invalid token" 会被 ERROR 关键字命中，把健康隧道
-# 误判成“认证/运行异常”，进而触发 ERROR 通知再次失败，形成自我污染死循环。
+# 隧道连通性检测（v1.0.1 重构）
+#
+# 核心原则：区分「隧道本身是否连通」与「后端 origin 服务是否可达」——
+#   * 隧道连通 = cloudflared 到 Cloudflare 边缘的连接，由 "Registered tunnel connection" 证明。
+#   * 后端不可达 = "Unable to reach the origin service" / "connection refused" / "dial tcp ..."。
+#     这是用户自己局域网服务（如 192.168.50.1:4200）没开或拒绝，cloudflared 会自动重试，
+#     与隧道健康无关。旧版把这类 ERR 刷屏后 "Registered" 被挤出 tail 窗口 → 误判 UNKNOWN →
+#     看门狗累积后重启健康隧道，造成「一会断一会连」的假象。本版彻底修正。
+#
+# 实现要点：
+#   1. 只用 cloudflared 的 logfmt 行（形如 2026-12-05T12:40:47Z INF ...），过滤插件中文诊断行，
+#      避免通知失败日志里的 "invalid token" 自我污染健康判定。
+#   2. 致命错误只认「认证/令牌/边缘连接失败」，明确排除 origin 服务错误。
+#   3. 曾成功注册写入持久标记 REGISTERED_FLAG，不随日志滚动/清除丢失——一旦注册过，
+#      只要进程还活着且无致命错误，就判 HEALTHY（边缘重连由 cloudflared 自己负责）。
 health() {
     if ! is_running; then echo "DOWN"; return; fi
     [ -f "$LOG_FILE" ] || { echo "UNKNOWN"; return; }
-    # 白名单：仅保留 cloudflared 的标准 logfmt 时间戳行，过滤插件诊断行
-    _recent=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}' "$LOG_FILE" 2>/dev/null | tail -n 80)
+
+    # 白名单：仅保留 cloudflared 标准 logfmt 时间戳行，过滤插件【】中文诊断行
+    _recent=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T' "$LOG_FILE" 2>/dev/null | tail -n 80)
     if [ -z "$_recent" ]; then
-        # 兼容：若固件 grep -E 不支持 {n} 量词，退化为排除【】中文诊断行
         _recent=$(grep -v '【' "$LOG_FILE" 2>/dev/null | tail -n 80)
     fi
-    [ -z "$_recent" ] && { echo "UNKNOWN"; return; }
-    if echo "$_recent" | grep -qiE 'fatal|authentication failed|failed to dial|invalid.*token|unauthorized'; then
+
+    # 1) 致命错误（会让隧道真正不可用）：认证失败 / 令牌无效 / 未授权 / 连边缘失败。
+    #    刻意不含 "failed to dial"、"connection refused"、"originService" 等——
+    #    那些是后端服务错误，必须排除。
+    if [ -n "$_recent" ] && echo "$_recent" | grep -qiE 'fatal|authentication failed|invalid.*token|unauthorized|could not connect to the edge'; then
+        rm -f "$REGISTERED_FLAG" 2>/dev/null
         echo "ERROR"
-    elif echo "$_recent" | grep -qi 'Registered tunnel connection'; then
-        echo "HEALTHY"
-    elif echo "$_recent" | grep -qi 'Authentication successful'; then
-        echo "CONNECTING"
-    else
-        echo "UNKNOWN"
+        return
     fi
+
+    # 2) 曾成功注册？扫描「整个日志」而非最近 80 行，找到就写持久标记。
+    if [ ! -f "$REGISTERED_FLAG" ]; then
+        if grep -qi 'Registered tunnel connection' "$LOG_FILE" 2>/dev/null; then
+            date +%s > "$REGISTERED_FLAG" 2>/dev/null
+        fi
+    fi
+    # 3) 已有注册标记且无致命错误 → 隧道是连通的（进程活着即可）
+    [ -f "$REGISTERED_FLAG" ] && { echo "HEALTHY"; return; }
+
+    # 4) 认证成功但尚未注册连接 → 连接中
+    if [ -n "$_recent" ] && echo "$_recent" | grep -qi 'Authentication successful'; then
+        echo "CONNECTING"
+        return
+    fi
+    echo "UNKNOWN"
 }
 
 # 日志轮转：超过阈值保留尾部 500 行，避免 /tmp 内存盘被写满
@@ -208,13 +234,14 @@ start_it() {
     nohup "$CLOUDFLARED" "$@" >> "$LOG_FILE" 2>&1 &
     echo $! > "$PID_FILE"
     date +%s > "$RESTART_STAMP" 2>/dev/null
-    rm -f "$HEALTH_STATE"
+    rm -f "$HEALTH_STATE" "$REGISTERED_FLAG"
     sleep 3
     if is_running; then
         dbg "已启动 cloudflared（PID $(cat "$PID_FILE")）"
         # 注册看门狗（cru 为梅林标准命令；先删后加保证幂等）
+        # 自检周期 1 分钟（cron 最小粒度），异常发现更快。
         cru d "$CRON_NAME" 2>/dev/null
-        cru a "$CRON_NAME" "*/2 * * * * /koolshare/scripts/${NAME}_config.sh check >/dev/null 2>&1" 2>/dev/null
+        cru a "$CRON_NAME" "*/1 * * * * /koolshare/scripts/${NAME}_config.sh check >/dev/null 2>&1" 2>/dev/null
         _h0="$(health)"
         set_state "RUNNING" "$_h0" "$(cat "$PID_FILE")" "已启动"
         # 启动后立即推送当前状态，让用户即时确认告警链路是否通畅
@@ -240,7 +267,7 @@ stop_it() {
         sleep 2
         kill -9 "$_pid" 2>/dev/null
     fi
-    rm -f "$PID_FILE" "$TOKEN_FILE" "$HEALTH_STATE"
+    rm -f "$PID_FILE" "$TOKEN_FILE" "$HEALTH_STATE" "$REGISTERED_FLAG"
     cru d "$CRON_NAME" 2>/dev/null
     set_state "STOPPED" "OFF" "" "已停止"
     # 主动停止：把通知状态标记为 OFFLINE（已初始化），但不推送——用户主动操作无需打扰
@@ -260,7 +287,7 @@ cooldown_ok() {
     [ "$_diff" -ge "$RESTART_COOLDOWN_SEC" ]
 }
 
-# 看门狗单次检查（cron 每 2 分钟调用，幂等）
+# 看门狗单次检查（cron 每 1 分钟调用，幂等）
 watchdog_check() {
     rotate_log
     if [ "$cloudflaretunnel_enable" != "1" ]; then
@@ -290,20 +317,32 @@ watchdog_check() {
         DOWN)
             :   # is_running 已确认进程存在，属瞬时竞态
             ;;
-        *)
-            # 按实际健康状态推送（ERROR/UNKNOWN/CONNECTING 各有独立文案），
-            # notify_on_state 内部按状态翻转去重，不会刷屏。
-            notify_on_state "$_h"
+        CONNECTING)
+            # 认证成功、正在注册连接：正常过程，清计数、不重启、不误报为故障
+            rm -f "$HEALTH_STATE"
+            notify_on_state CONNECTING
+            ;;
+        UNKNOWN)
+            # 关键修复：UNKNOWN 只表示「暂时没从日志确认注册」，不等于故障。
+            # 常见原因：刚启动尚未注册、后端 origin 服务拒绝连接刷屏、日志被清。
+            # 进程还活着就交给 cloudflared 自己恢复，绝不据此重启健康隧道——
+            # 这正是旧版「一会断一会连」的根源。
+            rm -f "$HEALTH_STATE"
+            notify_on_state UNKNOWN
+            ;;
+        ERROR)
+            # 只有明确的认证/边缘连接故障才计入重启（避免误杀健康隧道）
+            notify_on_state ERROR
             _bad=$(cat "$HEALTH_STATE" 2>/dev/null)
             case "$_bad" in ''|*[!0-9]*) _bad=0 ;; esac
             _bad=$((_bad + 1))
             echo "$_bad" > "$HEALTH_STATE"
             if [ "$_bad" -ge "$UNHEALTHY_RESTART_MIN" ] && cooldown_ok; then
-                dbg "看门狗：隧道 $_h 连续 $_bad 次异常，重启"
+                dbg "看门狗：隧道 ERROR 连续 $_bad 次，重启"
                 restart_it
                 rm -f "$HEALTH_STATE"
             else
-                dbg "看门狗：隧道 $_h（$_bad/$UNHEALTHY_RESTART_MIN）"
+                dbg "看门狗：隧道 ERROR（$_bad/$UNHEALTHY_RESTART_MIN）"
             fi
             ;;
     esac
