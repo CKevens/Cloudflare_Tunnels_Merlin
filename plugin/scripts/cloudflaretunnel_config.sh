@@ -36,6 +36,25 @@ UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
 VERSION=1.0.0
 
+# 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
+# /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
+# 这里在主路径不可执行时依次尝试包内旧命名、用户曾手动放置的可用二进制，
+# 并对存在但缺执行位的文件自动补 chmod，确保升级/手动安装两种来源都能启动。
+if [ ! -x "$CLOUDFLARED" ]; then
+    for _cand in /koolshare/bin/cloudflared-linux-arm /jffs/cloudflared/cloudflared; do
+        if [ -f "$_cand" ]; then
+            chmod 755 "$_cand" 2>/dev/null
+            if [ -x "$_cand" ]; then
+                CLOUDFLARED="$_cand"
+                break
+            fi
+        fi
+    done
+fi
+if [ -f "$CLOUDFLARED" ] && [ ! -x "$CLOUDFLARED" ]; then
+    chmod 755 "$CLOUDFLARED" 2>/dev/null
+fi
+
 dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 
 # 把运行状态同步进 dbus，前端 GET /_api/cloudflaretunnel 即可一次拿全
@@ -106,7 +125,7 @@ start_it() {
         set_state "STOPPED" "OFF" "" "未启用"
         return 0
     fi
-    [ -x "$CLOUDFLARED" ] || { dbg "错误：内置 cloudflared 不存在或不可执行"; set_state "STOPPED" "ERROR" "" "缺少二进制"; return 1; }
+    [ -x "$CLOUDFLARED" ] || { dbg "错误：cloudflared 不存在或不可执行（路径：$CLOUDFLARED）"; set_state "STOPPED" "ERROR" "" "缺少二进制"; return 1; }
     if is_running; then
         dbg "已在运行（PID $(cat "$PID_FILE")）"
         set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "已在运行"
