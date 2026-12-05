@@ -18,8 +18,17 @@ var _mod = 'cloudflaretunnel';
 // E() 由 general.js 提供；此处兜底，避免个别固件缺失
 if (typeof E === 'undefined') { E = function(id){ return document.getElementById(id); }; }
 
-// 返回软件中心（官方写法）
+// 返回软件中心
+// 说明：不同固件的软件中心入口路径不统一（koolshare 的 /Main_Soft_center.asp
+// 在 ASUSGO/rogsoft 等固件上不存在，会 404）。插件页通常从软件中心列表进入，
+// 因此优先 history.back() 返回来源页，最通用；仅无历史记录时才回退官方路径。
 function reload_Soft_Center(){
+    try {
+        if (window.history.length > 1) {
+            window.history.back();
+            return;
+        }
+    } catch (e) {}
     location.href = "/Main_Soft_center.asp";
 }
 
