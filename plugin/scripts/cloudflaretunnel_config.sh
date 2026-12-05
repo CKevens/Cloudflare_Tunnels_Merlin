@@ -1,0 +1,276 @@
+#!/bin/sh
+# =============================================================================
+# cloudflaretunnel_config.sh - ASUSGO / KoolCenter softcenter 服务脚本
+# 遵循官方包形态：dbus 单一配置源 / http_response 回调 / /_api 通信 / /tmp/upload 日志
+#
+# 调用约定：
+#   init.d 软链或 cron：  cloudflaretunnel_config.sh {start|stop|restart|check}
+#   Web UI 经 /_api/POST：软中心先写 fields 到 dbus，再执行
+#                         cloudflaretunnel_config.sh <id> <flag>
+#       $1 = id（原样回显给 http_response，前端据此判断完成）
+#       $2 = flag：1=提交应用 2=清日志 3=启动 4=停止 5=重启 6=刷新状态
+#   flag 也兼容直接放在 $1 的软中心实现。
+#
+# 安全：Token 不进命令行（ps 不可见），写入 root-only 文件后以 --token-file 启动。
+# 稳定：进程身份校验 / 隧道健康检测 / 看门狗自愈 / 日志轮转 / 重启冷却。
+# =============================================================================
+
+source /koolshare/scripts/base.sh 2>/dev/null
+alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y年%m月%d日\ %X)】:'
+eval $(dbus export cloudflaretunnel_)
+
+# http_response 兜底（正常由 base.sh 提供；缺失时保证前端不卡死）
+type http_response >/dev/null 2>&1 || http_response() { echo "{\"result\":\"$1\"}"; }
+
+NAME=cloudflaretunnel
+LOG_FILE=/tmp/upload/cloudflaretunnel_log.txt
+CLOUDFLARED=/koolshare/bin/cloudflared
+TOKEN_FILE=/tmp/cloudflaretunnel.token
+PID_FILE=/tmp/cloudflaretunnel.pid
+HEALTH_STATE=/tmp/cloudflaretunnel.health
+RESTART_STAMP=/tmp/cloudflaretunnel.lastrestart
+CRON_NAME=cloudflaretunnel_watchdog
+
+LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
+UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
+RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
+VERSION=1.4.0
+
+dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
+
+# 把运行状态同步进 dbus，前端 GET /_api/cloudflaretunnel 即可一次拿全
+set_state() {
+    dbus set cloudflaretunnel_status="$1" 2>/dev/null
+    dbus set cloudflaretunnel_tunnel="$2" 2>/dev/null
+    dbus set cloudflaretunnel_pid="$3" 2>/dev/null
+    dbus set cloudflaretunnel_last_act="$(date '+%F %T') $4" 2>/dev/null
+}
+
+# 进程存活 + 身份校验：PID 文件 + kill -0 + /proc/<pid>/comm 名称匹配，规避 PID 复用误判
+is_running() {
+    [ -f "$PID_FILE" ] || return 1
+    _pid=$(cat "$PID_FILE" 2>/dev/null)
+    [ -n "$_pid" ] || return 1
+    kill -0 "$_pid" 2>/dev/null || return 1
+    if [ -r "/proc/$_pid/comm" ]; then
+        _comm=$(cat "/proc/$_pid/comm" 2>/dev/null)
+        case "$_comm" in
+            cloudflared*) : ;;
+            *) return 1 ;;
+        esac
+    fi
+    return 0
+}
+
+# 隧道连通性启发式检测（读取最近日志的 logfmt 关键字）
+health() {
+    if ! is_running; then echo "DOWN"; return; fi
+    [ -f "$LOG_FILE" ] || { echo "UNKNOWN"; return; }
+    _recent=$(tail -n 80 "$LOG_FILE" 2>/dev/null)
+    [ -z "$_recent" ] && { echo "UNKNOWN"; return; }
+    if echo "$_recent" | grep -qiE 'fatal|authentication failed|failed to dial|invalid.*token|unauthorized'; then
+        echo "ERROR"
+    elif echo "$_recent" | grep -qi 'Registered tunnel connection'; then
+        echo "HEALTHY"
+    elif echo "$_recent" | grep -qi 'Authentication successful'; then
+        echo "CONNECTING"
+    else
+        echo "UNKNOWN"
+    fi
+}
+
+# 日志轮转：超过阈值保留尾部 500 行，避免 /tmp 内存盘被写满
+rotate_log() {
+    [ -f "$LOG_FILE" ] || return 0
+    _kb=$(du -k "$LOG_FILE" 2>/dev/null | awk '{print $1}')
+    if [ -n "$_kb" ] && [ "$_kb" -gt "$LOG_MAX_KB" ] 2>/dev/null; then
+        _tmp="${LOG_FILE}.rot.$$"
+        tail -n 500 "$LOG_FILE" > "$_tmp" 2>/dev/null && {
+            mv "$_tmp" "$LOG_FILE" 2>/dev/null && dbg "日志已轮转（>${LOG_MAX_KB}KB）"
+        }
+        rm -f "$_tmp"
+    fi
+    return 0
+}
+
+# Token 写入 root-only 文件，不回显、不进入进程命令行
+write_token_file() {
+    umask 077
+    printf '%s' "$cloudflaretunnel_token" > "$TOKEN_FILE"
+    chmod 600 "$TOKEN_FILE" 2>/dev/null
+}
+
+start_it() {
+    if [ "$cloudflaretunnel_enable" != "1" ]; then
+        dbg "插件处于关闭状态，跳过启动"
+        set_state "STOPPED" "OFF" "" "未启用"
+        return 0
+    fi
+    [ -x "$CLOUDFLARED" ] || { dbg "错误：内置 cloudflared 不存在或不可执行"; set_state "STOPPED" "ERROR" "" "缺少二进制"; return 1; }
+    if is_running; then
+        dbg "已在运行（PID $(cat "$PID_FILE")）"
+        set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "已在运行"
+        return 0
+    fi
+
+    mkdir -p "$(dirname "$LOG_FILE")"
+    rotate_log
+
+    [ -n "$cloudflaretunnel_token" ] || { dbg "错误：Token 为空，请在 Web 页面填写"; set_state "STOPPED" "ERROR" "" "Token 为空"; return 1; }
+    write_token_file || { dbg "错误：无法写入 Token 文件"; set_state "STOPPED" "ERROR" "" "Token 文件写入失败"; return 1; }
+
+    set -- tunnel --loglevel "${cloudflaretunnel_loglevel:-info}" --no-autoupdate
+    set -- "$@" run --token-file "$TOKEN_FILE"
+
+    if [ -n "$cloudflaretunnel_extra" ]; then
+        set -f
+        for _x in $cloudflaretunnel_extra; do set -- "$@" "$_x"; done
+        set +f
+    fi
+
+    nohup "$CLOUDFLARED" "$@" >> "$LOG_FILE" 2>&1 &
+    echo $! > "$PID_FILE"
+    date +%s > "$RESTART_STAMP" 2>/dev/null
+    rm -f "$HEALTH_STATE"
+    sleep 3
+    if is_running; then
+        dbg "已启动 cloudflared（PID $(cat "$PID_FILE")）"
+        # 注册看门狗（cru 为梅林标准命令；先删后加保证幂等）
+        cru d "$CRON_NAME" 2>/dev/null
+        cru a "$CRON_NAME" "*/2 * * * * /koolshare/scripts/${NAME}_config.sh check >/dev/null 2>&1" 2>/dev/null
+        set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "已启动"
+    else
+        dbg "错误：cloudflared 启动后立即退出，最近日志："
+        tail -n 20 "$LOG_FILE" 2>/dev/null | tee -a "$LOG_FILE" >/dev/null 2>&1
+        rm -f "$PID_FILE" "$TOKEN_FILE"
+        set_state "STOPPED" "ERROR" "" "启动失败"
+        return 1
+    fi
+}
+
+stop_it() {
+    if is_running; then
+        _pid=$(cat "$PID_FILE")
+        dbg "正在停止 cloudflared（PID $_pid）"
+        kill "$_pid" 2>/dev/null
+        sleep 2
+        kill -9 "$_pid" 2>/dev/null
+    fi
+    rm -f "$PID_FILE" "$TOKEN_FILE" "$HEALTH_STATE"
+    cru d "$CRON_NAME" 2>/dev/null
+    set_state "STOPPED" "OFF" "" "已停止"
+    dbg "已停止"
+}
+
+restart_it() { stop_it; sleep 1; start_it; }
+
+# 重启冷却：距上次启动不足 N 秒拒绝自动重启，避免重启风暴
+cooldown_ok() {
+    _now=$(date +%s 2>/dev/null)
+    _last=$(cat "$RESTART_STAMP" 2>/dev/null)
+    [ -z "$_now" ] && return 0
+    case "$_last" in ''|*[!0-9]*) return 0 ;; esac
+    _diff=$((_now - _last))
+    [ "$_diff" -ge "$RESTART_COOLDOWN_SEC" ]
+}
+
+# 看门狗单次检查（cron 每 2 分钟调用，幂等）
+watchdog_check() {
+    rotate_log
+    if [ "$cloudflaretunnel_enable" != "1" ]; then
+        set_state "STOPPED" "OFF" "" "未启用"
+        return 0
+    fi
+    if ! is_running; then
+        if cooldown_ok; then
+            dbg "看门狗：进程不存在，重新拉起"
+            start_it
+        else
+            dbg "看门狗：进程不存在，但处于重启冷却期，跳过"
+            set_state "STOPPED" "DOWN" "" "冷却中"
+        fi
+        return 0
+    fi
+
+    _h=$(health)
+    set_state "RUNNING" "$_h" "$(cat "$PID_FILE")" "运行中"
+    case "$_h" in
+        HEALTHY)
+            rm -f "$HEALTH_STATE"
+            ;;
+        DOWN)
+            :   # is_running 已确认进程存在，属瞬时竞态
+            ;;
+        *)
+            _bad=$(cat "$HEALTH_STATE" 2>/dev/null)
+            case "$_bad" in ''|*[!0-9]*) _bad=0 ;; esac
+            _bad=$((_bad + 1))
+            echo "$_bad" > "$HEALTH_STATE"
+            if [ "$_bad" -ge "$UNHEALTHY_RESTART_MIN" ] && cooldown_ok; then
+                dbg "看门狗：隧道 $_h 连续 $_bad 次异常，重启"
+                restart_it
+                rm -f "$HEALTH_STATE"
+            else
+                dbg "看门狗：隧道 $_h（$_bad/$UNHEALTHY_RESTART_MIN）"
+            fi
+            ;;
+    esac
+    return 0
+}
+
+# ---------------------------------------------------------------------------
+# 参数分发
+# ---------------------------------------------------------------------------
+_id="$1"
+_flag="$2"
+
+# init.d 软链 / cron 直接调用（无 id，动作词在 $1）
+case "$_id" in
+    start)   [ "$cloudflaretunnel_enable" = "1" ] && start_it; exit 0 ;;
+    stop)    stop_it; exit 0 ;;
+    restart) restart_it; exit 0 ;;
+    check)   watchdog_check >/dev/null 2>&1; exit 0 ;;
+esac
+
+# 兼容把 flag 直接放在 $1 的软中心实现
+case "$_flag" in
+    1|2|3|4|5|6) : ;;
+    *)
+        case "$_id" in
+            1|2|3|4|5|6) _flag="$_id"; _id="0" ;;
+        esac
+        ;;
+esac
+
+case "$_flag" in
+    1)  # 提交：配置已由软中心写入 dbus，按开关应用
+        http_response "$_id"
+        if [ "$cloudflaretunnel_enable" = "1" ]; then
+            dbg "===== Web 提交：应用配置并重启 ====="
+            restart_it
+        else
+            stop_it
+        fi
+        ;;
+    2)  # 清除日志
+        : > "$LOG_FILE" 2>/dev/null
+        dbg "日志已清除"
+        http_response "$_id"
+        ;;
+    3)  http_response "$_id"; start_it ;;
+    4)  http_response "$_id"; stop_it ;;
+    5)  http_response "$_id"; restart_it ;;
+    6)  # 刷新状态：仅同步 dbus 状态，不启停
+        if is_running; then
+            set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "运行中"
+        else
+            set_state "STOPPED" "$( [ "$cloudflaretunnel_enable" = "1" ] && echo DOWN || echo OFF )" "" "未运行"
+        fi
+        http_response "$_id"
+        ;;
+    *)  # 兜底：任何情况都回调，避免前端等待
+        http_response "$_id"
+        ;;
+esac
+
+exit 0
