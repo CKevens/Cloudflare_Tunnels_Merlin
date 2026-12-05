@@ -4,7 +4,7 @@
     "name": "Cloudflare Tunnel",
     "title": "Cloudflare Tunnel",
     "description": "Cloudflare Tunnel 内网穿透插件，通过 Token 远程管理隧道将局域网服务安全暴露到公网，无需公网 IP。含断线自愈看门狗。",
-    "version": "1.1.3",
+    "version": "1.1.4",
     "author": "CKevens",
     "homepage": "https://github.com/CKevens/Cloudflare_Tunnels_Merlin",
     "category": 2,
