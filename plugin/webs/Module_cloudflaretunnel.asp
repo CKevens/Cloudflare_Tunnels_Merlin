@@ -54,7 +54,6 @@ function get_dbus(){
             E(_mod + '_loglevel').value = dbus[_mod + '_loglevel'] || 'info';
             E(_mod + '_extra').value    = dbus[_mod + '_extra'] || '';
             E(_mod + '_notify_token').value = dbus[_mod + '_notify_token'] || '';
-            E(_mod + '_notify_url').value   = dbus[_mod + '_notify_url'] || '';
             E('ct_version').textContent = '当前版本：' + (dbus[_mod + '_version'] || '');
             E('ct_last_act').textContent = dbus[_mod + '_last_act'] || '暂无记录';
             render_state(dbus[_mod + '_status'], dbus[_mod + '_tunnel']);
@@ -108,7 +107,6 @@ function collect_fields(){
     f[_mod + '_loglevel']  = E(_mod + '_loglevel').value;
     f[_mod + '_extra']     = E(_mod + '_extra').value;
     f[_mod + '_notify_token'] = E(_mod + '_notify_token').value;
-    f[_mod + '_notify_url']   = E(_mod + '_notify_url').value;
     return f;
 }
 
@@ -184,23 +182,11 @@ function get_log(){
             <td><input id="cloudflaretunnel_extra" class="input_ss_table" style="width:420px" placeholder="例如 --edge-ip-version 4"></td>
         </tr>
         <tr>
-            <th>通知方式</th>
+            <th>状态通知 Token</th>
             <td>
-                <div class="ct-hint" style="margin:0 0 4px;"><b>二选一，推荐第一种</b>：填「通知 Webhook URL」接任意服务（企微 / 钉钉 / 飞书自动识别，国内直连更稳定）；或只填「通知 Token」对接 cloudflare-notify。两者都填时优先用 Webhook URL。留空则不推送。</div>
-            </td>
-        </tr>
-        <tr>
-            <th>通知 Webhook URL</th>
-            <td>
-                <input id="cloudflaretunnel_notify_url" class="input_ss_table" style="width:420px" type="text" autocomplete="off" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
-                <div class="ct-hint"><b>推荐：企业微信群机器人 Webhook</b>（群聊 → 右上角「…」→ 群机器人 → 添加 → 复制 Webhook 地址），整条粘贴到本框即可，插件自动用 POST JSON 发送，已实测送达。<br>也支持钉钉 / 飞书群机器人（同样自动识别）、cloudflare-notify 的 <code>/send?token=...</code>、RouterHook 端点、方糖 <code>/&lt;key&gt;.send</code> 等；这类 URL 以 title/content/text/desp/source 参数附加。</div>
-            </td>
-        </tr>
-        <tr>
-            <th>通知 Token</th>
-            <td>
-                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="仅 cloudflare-notify 的 SEND_TOKEN">
-                <div class="ct-hint">简化方式：只填 SEND_TOKEN 即自动发往 cloudflare-notify（<code>ntfy.588816.xyz</code>）。若日志出现 <code>HTTP 000</code>，说明路由器到该域名链路不通，请改用上方企业微信 Webhook。上线 / 离线 / 状态未知 / 异常都会推送，状态未变化不重复。</div>
+                <div class="ct-hint" style="margin:0 0 4px;">对接自建 <b>cloudflare-notify</b> 平台：填入它的 <code>SEND_TOKEN</code>，隧道上线 / 离线 / 异常 / 连接中等状态翻转时自动推送，状态未变化不重复。留空则不推送。</div>
+                <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="cloudflare-notify 的 SEND_TOKEN">
+                <div class="ct-hint">插件自动发往 <code>ntfy.588816.xyz/send</code>，Token 仅在请求中使用、不明文回显。复制粘贴若报 <code>invalid token</code>，日志会打印脱敏值（前4...后4+长度）供核对。点「测试通知」可立即验证。</div>
             </td>
         </tr>
     </table>
