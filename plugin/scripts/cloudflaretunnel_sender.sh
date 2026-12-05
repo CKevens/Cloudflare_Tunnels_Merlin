@@ -26,7 +26,7 @@
 CT_SEND_URL="https://ntfy.588816.xyz/send"
 CT_SEND_SOURCE="cloudflaretunnel"
 
-# 说明（v1.1.2）：不再用 shell（od/sed）自行做 URL 编码。
+# 说明（v1.0.0）：不再用 shell（od/sed）自行做 URL 编码。
 # 历史故障：busybox 的 od -An -tx1 -v 会输出地址前缀 → token 被编成 %00... → 401；
 # 改用的 sed '\{6,\}' 区间量词在 busybox sed 又不支持 → 管道断流 → title/content 变空 → 400。
 # 最终方案：交给 curl 内置的 --data-urlencode 编码（固件 curl 已由 base.sh 证明可用），
