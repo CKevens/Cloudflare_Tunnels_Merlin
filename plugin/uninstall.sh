@@ -1,47 +1,48 @@
 #!/bin/sh
-# ASUSGO / koolshare softcenter uninstall entry for cloudflaretunnel
-# Software Center calls this script with no reliable args; perform full cleanup
-# directly so menu registration is always removed.
+# =============================================================================
+# ASUSGO / KoolCenter softcenter uninstaller - cloudflaretunnel
+# 软件中心调用时参数不可靠，直接执行完整清理，确保菜单注册一并移除
+# =============================================================================
 
-MODULE=cloudflaretunnel
-BASE=/koolshare
-RES="$BASE/res"
+source /koolshare/scripts/base.sh 2>/dev/null
+alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y年%m月%d日\ %X)】:'
+module=cloudflaretunnel
 
 stop_and_clean() {
-    [ -x "$BASE/scripts/${MODULE}.sh" ] && "$BASE/scripts/${MODULE}.sh" stop >/dev/null 2>&1
+    local TITLE="Cloudflare Tunnel"
 
-    # 清理看门狗 cron 与健康状态临时文件
-    _cron=/var/spool/cron/crontabs/root
-    if [ -f "$_cron" ]; then
-        _tmp="$_cron.ct.$$"
-        grep -v "cloudflaretunnel-watchdog" "$_cron" > "$_tmp" 2>/dev/null && cat "$_tmp" > "$_cron" 2>/dev/null
-        rm -f "$_tmp"
+    [ -x /koolshare/scripts/${module}_config.sh ] && \
+        sh /koolshare/scripts/${module}_config.sh stop >/dev/null 2>&1
+
+    # 清理看门狗 cron（兼容旧版连字符标记与新版 cru 下划线任务名）
+    cru d cloudflaretunnel_watchdog >/dev/null 2>&1
+    if [ -f /var/spool/cron/crontabs/root ]; then
+        sed -i '/cloudflaretunnel-watchdog/d; /cloudflaretunnel_watchdog/d' \
+            /var/spool/cron/crontabs/root >/dev/null 2>&1
         killall -HUP cron 2>/dev/null || killall -HUP crond 2>/dev/null || true
     fi
-    rm -f /tmp/cloudflaretunnel.health /tmp/cloudflaretunnel.lastrestart
+    rm -f /tmp/cloudflaretunnel.health /tmp/cloudflaretunnel.lastrestart \
+          /tmp/cloudflaretunnel.token /tmp/cloudflaretunnel.pid
 
-    rm -f "$BASE/scripts/${MODULE}.sh" \
-          "$BASE/webs/Module_${MODULE}.asp" \
-          "$BASE/init.d/S99${MODULE}.sh" \
-          "$BASE/configs/${MODULE}.conf" \
-          "$BASE/configs/${MODULE}.token" \
-          "$BASE/bin/cloudflared" \
-          "$BASE/bin/${MODULE}" \
-          "$RES/icon-${MODULE}.png" \
-          "$RES/${MODULE}.css" \
-          "$RES/${MODULE}.js" \
-          "$BASE/config.json.js" \
-          /var/run/${MODULE}.pid
+    # 仅删除本插件文件（含 root-only 凭证文件，防止 Token 残留）
+    rm -f /koolshare/scripts/${module}_config.sh \
+          /koolshare/scripts/uninstall_${module}.sh \
+          /koolshare/webs/Module_${module}.asp \
+          /koolshare/init.d/S98${module}.sh \
+          /koolshare/bin/cloudflared \
+          /koolshare/res/icon-${module}.png \
+          /koolshare/res/${module}.css \
+          /koolshare/res/${module}.js
 
-    # 清理软件中心菜单注册键
-    for _k in name title description home_url version install; do
-        dbus remove "softcenter_module_${MODULE}_${_k}" 2>/dev/null
+    # 清理软件中心菜单注册键 + 插件配置键
+    for _k in version install name title description home home_url; do
+        dbus remove softcenter_module_${module}_${_k} 2>/dev/null
     done
-    dbus remove "softcenter_module_${MODULE}" 2>/dev/null
-    for _k in enable mode token name loglevel extra; do
-        dbus remove "${MODULE}_${_k}" 2>/dev/null
+    for _k in enable token loglevel extra mode version status tunnel pid last_act log_maxkb unhealthy_min cooldown; do
+        dbus remove ${module}_${_k} 2>/dev/null
     done
-    echo "[${MODULE}] uninstalled."
+
+    echo_date "${TITLE} 已卸载。"
 }
 
 stop_and_clean
