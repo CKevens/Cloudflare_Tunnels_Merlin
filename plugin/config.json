@@ -3,9 +3,9 @@
     "module": "cloudflaretunnel",
     "name": "Cloudflare Tunnel",
     "display_name": "Cloudflare Tunnel",
-    "version": "1.2.2",
-    "author": "P4x1s",
-    "homepage": "https://github.com/P4x1s/Cloudflare_Tunnels_Merlin",
+    "version": "1.3.0",
+    "author": "CKevens",
+    "homepage": "https://github.com/CKevens/Cloudflare_Tunnels_Merlin",
     "category": 2,
     "category_name": "穿透",
     "description": "Cloudflare Tunnel 内网穿透插件，通过 Token 远程管理隧道将局域网服务安全暴露到公网，无需公网 IP。含断线自愈看门狗。",
@@ -21,6 +21,7 @@
         { "key": "cloudflaretunnel_extra",    "default": "",      "desc": "附加启动参数" }
     ],
     "changelog": [
+        { "version": "1.3.0", "desc": "重构离线安装包符合 ASUSGO hnd 强校验：tar 内新增一级目录 cloudflaretunnel/、新增 .valid(hnd)、config.json.js 与 res/ 资源；WebUI 重写为 koolshare 标准模块骨架（doctype/dbconf/applydb.cgi），install.sh 完整注册 6 个 softcenter_module_* 菜单键，修复软件中心提示缺少 web 管理界面导致安装失败的问题。" },
         { "version": "1.2.2", "desc": "升级体验修复：覆盖安装/升级时不再清空 dbus 中已保存的 Token、开关、日志级别与附加参数；旧 local 模式自动迁移为 remote。继承 v1.2.1 的 check() 日志轮转补丁。" },
         { "version": "1.2.1", "desc": "补丁：看门狗 check() 每次自检也执行日志轮转，修复隧道长期健康、数周不重启时日志仍可能超过 2MB 的问题；版本号同步更新。" },
         { "version": "1.2.0", "desc": "稳定性与易用性升级：新增 watchdog 看门狗（cron 每 2 分钟自检、异常自愈、重启退避）、进程身份校验防 PID 复用误判、隧道健康检测（HEALTHY/CONNECTING/ERROR）、日志自动轮转、开机等待时间/网络就绪、配置保存后可选立即生效、状态页展示连通性；移除未实现的 local 模式选项。" },
