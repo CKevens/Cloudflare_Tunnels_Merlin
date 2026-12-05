@@ -1,81 +1,186 @@
-<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Transitional//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-transitional.dtd">
-<html xmlns="http://www.w3.org/1999/xhtml">
+<!DOCTYPE html>
+<html>
 <head>
-<meta http-equiv="X-UA-Compatible" content="IE=Edge"/>
-<meta http-equiv="Content-Type" content="text/html; charset=utf-8" />
-<meta HTTP-EQUIV="Pragma" CONTENT="no-cache"/>
-<meta HTTP-EQUIV="Expires" CONTENT="-1"/>
-<title>软件中心 - Cloudflare Tunnel</title>
-<link rel="stylesheet" type="text/css" href="index_style.css"/>
-<link rel="stylesheet" type="text/css" href="form_style.css"/>
-<link rel="stylesheet" type="text/css" href="usp_style.css"/>
-<link rel="stylesheet" type="text/css" href="/res/cloudflaretunnel.css"/>
-<script type="text/javascript" src="/state.js"></script>
-<script type="text/javascript" src="/popup.js"></script>
-<script type="text/javascript" src="/help.js"></script>
-<script type="text/javascript" src="/validator.js"></script>
-<script type="text/javascript" src="/js/jquery.js"></script>
-<script type="text/javascript" src="/general.js"></script>
-<script type="text/javascript" src="/dbconf?p=cloudflaretunnel_&v=<% uptime(); %>"></script>
-<script type="text/javascript" src="/res/cloudflaretunnel.js"></script>
+<meta http-equiv="Content-Type" content="text/html; charset=utf-8">
+<link rel="stylesheet" type="text/css" href="/index_style.css">
+<link rel="stylesheet" type="text/css" href="/form_style.css">
+<link rel="stylesheet" type="text/css" href="/res/softcenter.css">
+<script src="/js/jquery.js"></script>
+<script src="/state.js"></script>
+<script src="/general.js"></script>
+<script src="/popup.js"></script>
+<script src="/res/softcenter.js"></script>
+<script>
+/* Cloudflare Tunnel - ASUSGO softcenter Web UI（官方 /_api/ 形态） */
+var dbus = {};
+var _mod = 'cloudflaretunnel';
+
+// E() 由 general.js 提供；此处兜底，避免个别固件缺失
+if (typeof E === 'undefined') { E = function(id){ return document.getElementById(id); }; }
+
+function init(){
+    show_menu(menu_hook);
+    get_dbus();
+    get_log();
+}
+function menu_hook(){
+    tabtitle[tabtitle.length-1] = new Array("", "Cloudflare Tunnel");
+    tablink[tablink.length-1]  = new Array("", "Module_cloudflaretunnel.asp");
+}
+
+// 读取配置：官方约定 GET /_api/<module> -> {"result":[{...}]}
+function get_dbus(){
+    $.ajax({
+        type: "GET", url: "/_api/" + _mod, dataType: "json", async: false, cache: false,
+        success: function(d){
+            if (!d || !d.result || !d.result[0]) { return; }
+            dbus = d.result[0];
+            E(_mod + '_enable').checked = (dbus[_mod + '_enable'] == '1');
+            E(_mod + '_token').value    = dbus[_mod + '_token'] || '';
+            E(_mod + '_loglevel').value = dbus[_mod + '_loglevel'] || 'info';
+            E(_mod + '_extra').value    = dbus[_mod + '_extra'] || '';
+            E('ct_version').textContent = '当前版本：' + (dbus[_mod + '_version'] || '');
+            E('ct_last_act').textContent = dbus[_mod + '_last_act'] || '暂无记录';
+            render_state(dbus[_mod + '_status'], dbus[_mod + '_tunnel']);
+        },
+        error: function(){ alert('配置读取失败，请刷新页面重试'); }
+    });
+}
+
+function render_state(status, tunnel){
+    var badge = E('ct_health');
+    var map = {
+        'HEALTHY':    ['隧道已连通', 'ct-ok'],
+        'CONNECTING': ['正在连接', 'ct-warn'],
+        'RUNNING':    ['运行中', 'ct-ok'],
+        'UNKNOWN':    ['状态未知', 'ct-warn'],
+        'DOWN':       ['进程掉线', 'ct-bad'],
+        'ERROR':      ['认证/运行异常', 'ct-bad'],
+        'OFF':        ['未启用', 'ct-warn']
+    };
+    var m = map[tunnel] || map[status] || ['检测中', 'ct-warn'];
+    badge.textContent = m[0];
+    badge.className = 'ct-badge ' + m[1];
+    E('ct_status').textContent = '运行状态：' + (status || '-') + '　|　隧道：' + (tunnel || '-');
+}
+
+// 写配置：官方约定 POST /_api/ -> {id, method, params:[flag], fields:{...}}
+function api(flag, fields, done){
+    var id = parseInt(Math.random() * 100000000);
+    $.ajax({
+        url: '/_api/', type: 'POST', dataType: 'json', async: false, cache: false,
+        data: JSON.stringify({
+            id: id,
+            method: _mod + '_config.sh',
+            params: [flag],
+            fields: fields || {}
+        }),
+        success: function(r){
+            if (r && r.result == id) {
+                setTimeout(function(){ get_dbus(); get_log(); }, 800);
+                if (done) done();
+            }
+        },
+        error: function(){ alert('操作提交失败，请重试'); }
+    });
+}
+
+function collect_fields(){
+    var f = {};
+    f[_mod + '_enable']    = E(_mod + '_enable').checked ? '1' : '0';
+    f[_mod + '_token']     = E(_mod + '_token').value;
+    f[_mod + '_loglevel']  = E(_mod + '_loglevel').value;
+    f[_mod + '_extra']     = E(_mod + '_extra').value;
+    return f;
+}
+
+function save(){ api(1, collect_fields()); }            // 提交并应用
+function start_it(){ api(3, {}); }                       // 启动
+function stop_it(){ api(4, {}); }                        // 停止
+function restart_it(){ api(5, {}); }                     // 重启
+function clear_log(){ api(2, {}); }                      // 清除日志
+function refresh(){ api(6, {}); }                        // 刷新状态
+function get_log(){
+    $.ajax({
+        url: '/_temp/' + _mod + '_log.txt', type: 'GET', dataType: 'html', cache: false,
+        success: function(s){
+            E('ct_log').value = s || '';
+            E('ct_log').scrollTop = E('ct_log').scrollHeight;
+        }
+    });
+}
+</script>
+<style>
+.ct-badge{display:inline-block;padding:2px 10px;border-radius:10px;font-size:12px;margin-left:8px;}
+.ct-ok{background:#e6f4ea;color:#137333;}
+.ct-warn{background:#fef7e0;color:#b06000;}
+.ct-bad{background:#fce8e6;color:#c5221f;}
+.ct-hint{color:#888;font-size:12px;}
+.ct-logbox{font-family:'Lucida Console',monospace;font-size:11px;width:100%;}
+</style>
 </head>
-<!-- app/skin attributes let Software Center apply the correct theme skin -->
-<body app="softcenter" skin="asus" onload="CT.init();">
-<iframe name="hidden_frame" id="hidden_frame" src="" width="0" height="0" frameborder="0" style="display:none"></iframe>
-<form method="post" name="form" action="/applydb.cgi?p=cloudflaretunnel_" target="hidden_frame">
-<input type="hidden" name="current_page" value="Module_cloudflaretunnel.asp" />
-<input type="hidden" name="cloudflaretunnel_enable" />
-<input type="hidden" name="cloudflaretunnel_mode" />
-<input type="hidden" name="cloudflaretunnel_token" />
-<input type="hidden" name="cloudflaretunnel_loglevel" />
-<input type="hidden" name="cloudflaretunnel_extra" />
+<body onload="init();">
+<div id="TopBanner"></div>
+<div id="Loading" class="popup_bg"></div>
+<table class="content" align="center" cellpadding="0" cellspacing="0"><tr>
+<td width="17">&nbsp;</td>
+<td valign="top" width="202"><div id="mainMenu"></div><div id="subMenu"></div></td>
+<td valign="top"><div id="tabMenu" class="submenuBlock"></div>
+<table width="98%" border="0" align="left" cellpadding="0" cellspacing="0">
+<tr><td align="left" valign="top">
+<table width="760px" border="0" cellpadding="5" cellspacing="0" class="FormTitle" id="FormTitle">
+<tr><td bgcolor="#4D595D" valign="top">
+    <div class="formfonttitle">Cloudflare Tunnel <span id="ct_version" class="ct-hint"></span></div>
+    <div style="margin:10px 5px;" class="splitLine"></div>
 
-<div class="ct-wrap">
-  <div class="ct-card">
-    <h3>Cloudflare Tunnel 设置 <span id="ct_ver" class="ct-hint"></span></h3>
-    <p class="ct-hint">通过 Token 远程管理隧道，将内网服务安全暴露到公网（无需公网 IP）。仅支持远程 Token 模式。</p>
+    <table width="100%" border="1" cellpadding="4" cellspacing="0" class="FormTable">
+        <tr>
+            <th>启用插件</th>
+            <td><input id="cloudflaretunnel_enable" class="switch" type="checkbox"> 开机自启 + 看门狗自愈</td>
+        </tr>
+        <tr>
+            <th>隧道 Token</th>
+            <td>
+                <input id="cloudflaretunnel_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="Zero Trust → Networks → Tunnels → Configure">
+                <div class="ct-hint">仅支持远程 Token 模式；Token 不会出现在进程命令行中。</div>
+            </td>
+        </tr>
+        <tr>
+            <th>日志级别</th>
+            <td>
+                <select id="cloudflaretunnel_loglevel" class="input_ss_table">
+                    <option value="debug">debug</option>
+                    <option value="info">info</option>
+                    <option value="warn">warn</option>
+                    <option value="error">error</option>
+                </select>
+                <span class="ct-hint">建议 info；debug 会产生大量日志。</span>
+            </td>
+        </tr>
+        <tr>
+            <th>附加参数</th>
+            <td><input id="cloudflaretunnel_extra" class="input_ss_table" style="width:420px" placeholder="例如 --edge-ip-version 4"></td>
+        </tr>
+    </table>
 
-    <div class="ct-row">
-      <span class="ct-label">插件开关：</span>
-      <input type="checkbox" id="ct_enable" /> 启用（开机自启 + 看门狗自愈）
+    <div class="apply_gen">
+        <input class="button_gen" type="button" onclick="save()" value="提交">
+        <input class="button_gen" type="button" onclick="start_it()" value="启动">
+        <input class="button_gen" type="button" onclick="stop_it()" value="停止">
+        <input class="button_gen" type="button" onclick="restart_it()" value="重启">
+        <input class="button_gen" type="button" onclick="refresh()" value="刷新状态">
+        <input class="button_gen" type="button" onclick="clear_log()" value="清除日志">
     </div>
-    <div class="ct-row">
-      <span class="ct-label">隧道 Token：</span>
-      <input type="password" id="ct_token" class="ct-input" autocomplete="off" placeholder="Zero Trust → Networks → Tunnels → Configure 复制的 Token" />
-    </div>
-    <div class="ct-row">
-      <span class="ct-label">日志级别：</span>
-      <select id="ct_loglevel">
-        <option value="debug">debug</option>
-        <option value="info">info</option>
-        <option value="warn">warn</option>
-        <option value="error">error</option>
-      </select>
-      <span class="ct-hint">建议 info；debug 会产生大量日志。</span>
-    </div>
-    <div class="ct-row">
-      <span class="ct-label">附加参数：</span>
-      <input type="text" id="ct_extra" class="ct-input" placeholder="例如 --edge-ip-version 4" />
-    </div>
+    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。</div>
 
-    <div class="ct-row">
-      <button type="button" class="ct-btn btn btn-primary" id="ct_save">保存并应用</button>
-      <button type="button" class="ct-btn btn btn-success" id="ct_start">启动</button>
-      <button type="button" class="ct-btn btn btn-warning" id="ct_stop">停止</button>
-      <button type="button" class="ct-btn btn btn-default" id="ct_restart">重启</button>
-    </div>
-    <p class="ct-hint">保存后若插件处于启用状态，可选择立即重启使配置生效；看门狗每 2 分钟自动检查，异常时自愈。</p>
-  </div>
-
-  <div class="ct-card">
-    <h3>运行状态</h3>
-    <div class="ct-hint">隧道连通性：<span id="ct_health_badge" class="ct-badge ct-warn">检测中...</span></div>
-    <div id="ct_status" class="ct-status">加载中...</div>
-    <button type="button" class="ct-btn btn btn-default" id="ct_refresh">刷新状态</button>
-    <button type="button" class="ct-btn btn btn-default" id="ct_logbtn">查看日志</button>
-    <div id="ct_log" class="ct-status" style="display:none;"></div>
-  </div>
-</div>
-</form>
+    <div style="margin:10px 5px;" class="splitLine"></div>
+    <div style="margin:8px 0;">隧道连通性：<span id="ct_health" class="ct-badge ct-warn">检测中...</span></div>
+    <div id="ct_status" class="ct-hint" style="margin-bottom:8px;">运行状态加载中...</div>
+    <div class="ct-hint">最近活动：<span id="ct_last_act"></span></div>
+    <textarea id="ct_log" class="ct-logbox" rows="14" readonly style="margin-top:8px;"></textarea>
+</td></tr></table>
+</td></tr></table>
+</td><td width="10"></td></tr></table>
+<div id="footer"></div>
 </body>
 </html>
