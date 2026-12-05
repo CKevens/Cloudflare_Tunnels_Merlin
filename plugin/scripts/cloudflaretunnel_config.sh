@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.1.3
+VERSION=1.1.4
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -342,9 +342,26 @@ case "$_flag" in
         dbg "日志已清除"
         http_response "$_id"
         ;;
-    3)  http_response "$_id"; start_it ;;
-    4)  http_response "$_id"; stop_it ;;
-    5)  http_response "$_id"; restart_it ;;
+    3)  # 启动：显式打开开关，否则 enable=0 时 start_it 会直接跳过
+        http_response "$_id"
+        dbus set cloudflaretunnel_enable=1 2>/dev/null
+        cloudflaretunnel_enable=1
+        start_it
+        ;;
+    4)  # 停止：必须同步把开关置 0。软件中心卸载前置检查只读 dbus 的
+        #       cloudflaretunnel_enable（ks_app_install.sh: ENABLED=$(dbus get xxx_enable)），
+        #       不看进程是否存在。若只杀进程不关开关，用户点“停止”后依然无法卸载。
+        http_response "$_id"
+        dbus set cloudflaretunnel_enable=0 2>/dev/null
+        cloudflaretunnel_enable=0
+        stop_it
+        ;;
+    5)  # 重启：隐式保持启用状态
+        http_response "$_id"
+        dbus set cloudflaretunnel_enable=1 2>/dev/null
+        cloudflaretunnel_enable=1
+        restart_it
+        ;;
     6)  # 刷新状态：仅同步 dbus 状态，不启停
         if is_running; then
             set_state "RUNNING" "$(health)" "$(cat "$PID_FILE")" "运行中"
