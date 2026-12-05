@@ -42,11 +42,23 @@ function menu_hook(){
     tablink[tablink.length-1]  = new Array("", "Module_cloudflaretunnel.asp");
 }
 
+// 固件 httpdb 生成 /_api/ 响应时，若某个 dbus 值含真实换行/制表/控制字符
+// （常见于复制粘贴 Token 时带入换行，覆盖安装后仍保留），会生成非法 JSON，
+// V8 报 "Bad control character in string literal"。这里以文本方式取回，
+// 先剔除字面控制字符（合法的 \n 转义是反斜杠+n，不受影响）再解析。
+function parse_api_json(txt){
+    try {
+        var clean = String(txt == null ? '' : txt).replace(/[\x00-\x1f\x7f]/g, ' ');
+        return JSON.parse(clean);
+    } catch (e) { return null; }
+}
+
 // 读取配置：官方约定 GET /_api/<module> -> {"result":[{...}]}
 function get_dbus(){
     $.ajax({
-        type: "GET", url: "/_api/" + _mod, dataType: "json", async: false, cache: false,
-        success: function(d){
+        type: "GET", url: "/_api/" + _mod, dataType: "text", async: false, cache: false,
+        success: function(txt){
+            var d = parse_api_json(txt);
             if (!d || !d.result || !d.result[0]) { return; }
             dbus = d.result[0];
             E(_mod + '_enable').checked = (dbus[_mod + '_enable'] == '1');
@@ -83,14 +95,15 @@ function render_state(status, tunnel){
 function api(flag, fields, done){
     var id = parseInt(Math.random() * 100000000);
     $.ajax({
-        url: '/_api/', type: 'POST', dataType: 'json', async: false, cache: false,
+        url: '/_api/', type: 'POST', dataType: 'text', async: false, cache: false,
         data: JSON.stringify({
             id: id,
             method: _mod + '_config.sh',
             params: [flag],
             fields: fields || {}
         }),
-        success: function(r){
+        success: function(txt){
+            var r = parse_api_json(txt);
             if (r && r.result == id) {
                 setTimeout(function(){ get_dbus(); get_log(); }, 800);
                 if (done) done();
@@ -100,13 +113,19 @@ function api(flag, fields, done){
     });
 }
 
+// Token 为 base64，不含空白/控制字符；复制粘贴常带入首尾空格与换行。
+// 提交前清理，避免脏值写进 dbus 后让 /_api/ 返回非法 JSON。
+function clean_token(s){
+    return String(s == null ? '' : s).replace(/[\x00-\x1f\x7f]/g, '').replace(/^\s+|\s+$/g, '');
+}
+
 function collect_fields(){
     var f = {};
     f[_mod + '_enable']    = E(_mod + '_enable').checked ? '1' : '0';
-    f[_mod + '_token']     = E(_mod + '_token').value;
+    f[_mod + '_token']     = clean_token(E(_mod + '_token').value);
     f[_mod + '_loglevel']  = E(_mod + '_loglevel').value;
     f[_mod + '_extra']     = E(_mod + '_extra').value;
-    f[_mod + '_notify_token'] = E(_mod + '_notify_token').value;
+    f[_mod + '_notify_token'] = clean_token(E(_mod + '_notify_token').value);
     return f;
 }
 
