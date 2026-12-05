@@ -19,7 +19,7 @@
 - **凭证安全**：Token 写入 600 权限文件，经 `--token-file` 传递，不进入进程命令行（避免被 `ps` 窃取）。
 - **断线自愈**：看门狗 cron 每 2 分钟执行 `check`，进程退出或隧道持续不健康时自动重启（带 5 分钟冷却）；`is_running` 校验进程名防 PID 复用误判。
 - **隧道健康检测**：Web 页展示 `HEALTHY` / `CONNECTING` / `ERROR` / `DOWN` 徽标。
-- **上线 / 离线通知**：填入 cloudflare-notify 的 `SEND_TOKEN` 后，隧道恢复 HEALTHY 与掉线/异常各推送一次（状态未变化不重复）；按候选路径自动寻找 curl / wget / busybox wget 直发 `GET /send`，兼容软件中心裁剪 PATH 的环境，中文经 URL 编码；推送渠道（企微 / 钉钉 / 飞书 / Bark 等）在 cloudflare-notify 网页后台配置；提供“测试通知”按钮。留空则不推送。
+- **上线 / 离线通知**：填入 cloudflare-notify 的 `SEND_TOKEN` 后，隧道恢复 HEALTHY 与掉线/异常各推送一次（状态未变化不重复）；按候选路径自动寻找 curl / wget / busybox 直发 `GET /send`，主用 HTTP 明文绕开固件证书 / 时间问题，兼容软件中心裁剪 PATH 的环境，中文经 URL 编码；推送渠道（企微 / 钉钉 / 飞书 / Bark 等）在 cloudflare-notify 网页后台配置；提供“测试通知”按钮。留空则不推送。
 - **空间保护**：日志默认上限 2MB（保留尾部 500 行），`start` 与每次 `check` 都轮转。
 - **仅远程 Token 模式**：只实现 remotely-managed tunnel。
 
