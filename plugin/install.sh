@@ -1,170 +1,86 @@
 #!/bin/sh
 # =============================================================================
-# ASUSGO / KoolCenter softcenter plugin installer
-# Plugin : cloudflaretunnel (Cloudflare Tunnel)
-# SELF-CONTAINED: no Entware / opkg required. cloudflared binary is bundled.
-#
-# Installed paths (koolshare layout):
-#   /koolshare/webs/Module_cloudflaretunnel.asp  Web 管理页面（菜单注册关键）
-#   /koolshare/scripts/cloudflaretunnel.sh       管理/服务脚本
-#   /koolshare/init.d/S99cloudflaretunnel.sh     开机自启
-#   /koolshare/configs/cloudflaretunnel.conf     配置文件
-#   /koolshare/bin/cloudflared                   内置静态二进制（armv7l）
-#   /koolshare/logs/cloudflared.log              运行日志
-#   /koolshare/res/icon-cloudflaretunnel.png     菜单图标
-#   /koolshare/res/cloudflaretunnel.css/js       页面静态资源
+# ASUSGO / KoolCenter softcenter installer - cloudflaretunnel
+# 遵循官方包形态：base.sh / platform_test / echo_date / /tmp/<module> 暂存目录
+# 自包含：内置 cloudflared armv7l 静态二进制，无需 Entware / opkg
 # =============================================================================
 
-# 被软件中心调用时传入 1（安装）/0（卸载）
-ACTION="$1"
+source /koolshare/scripts/base.sh
+alias echo_date='echo 【$(TZ=UTC-8 date -R +%Y年%m月%d日\ %X)】:'
+DIR=$(cd $(dirname $0); pwd)
+module=${DIR##*/}
+PLATFORM="hnd"          # 本包为 hnd（博通）平台；qca/mtk/ipq32/ipq64/arm384 需另行发布
 
-BASE=/koolshare
-SCRIPT="$BASE/scripts/cloudflaretunnel.sh"
-WEB="$BASE/webs/Module_cloudflaretunnel.asp"
-INITD="$BASE/init.d/S99cloudflaretunnel.sh"
-CONFIG="$BASE/configs/cloudflaretunnel.conf"
-TOKEN_FILE="$BASE/configs/cloudflaretunnel.token"
-BIN="$BASE/bin/cloudflared"
-BINLINK="$BASE/bin/cloudflaretunnel"
-LOG="$BASE/logs/cloudflared.log"
-RES="$BASE/res"
-PID=/var/run/cloudflaretunnel.pid
-CRON_FILE=/var/spool/cron/crontabs/root
-CRON_TAG="# cloudflaretunnel-watchdog"
-HEALTH_STATE_FILE=/tmp/cloudflaretunnel.health
-RESTART_STAMP=/tmp/cloudflaretunnel.lastrestart
-
-MODULE=cloudflaretunnel
-TITLE="Cloudflare Tunnel"
-DESC="Cloudflare Tunnel 内网穿透管理，通过 Token 远程管理隧道，无需公网 IP，含断线自愈看门狗。"
-VERSION=1.3.0
-HOME_URL="Module_${MODULE}.asp"
-
-log() { echo "[cloudflaretunnel] $*"; logger -t cloudflaretunnel "$*" 2>/dev/null; }
-
-set_db() {
-    [ -n "$1" ] && [ -n "$2" ] && dbus set "$1" "$2" 2>/dev/null
+exit_install() {
+    echo_date "本插件仅支持 ASUSGO【${PLATFORM}】平台，退出安装！"
+    rm -rf /tmp/${module}* >/dev/null 2>&1
+    exit 1
 }
 
-# 仅在键不存在时写默认值：覆盖安装/升级不能清空用户已保存的 Token 与开关。
-set_db_default() {
-    _v=$(dbus get "$1" 2>/dev/null)
-    [ -z "$_v" ] && set_db "$1" "$2"
+platform_test() {
+    [ -d "/koolshare" -a -f "/usr/bin/skipd" ] || exit_install
+    [ "$(cat ${DIR}/.valid 2>/dev/null)" = "${PLATFORM}" ] || exit_install
+    # 需要更强校验时可用 nvram get productid 对照机型→平台映射表
 }
 
-# ---------------------------------------------------------------------------
-# 卸载
-# ---------------------------------------------------------------------------
-uninstall() {
-    log "Uninstalling cloudflaretunnel ..."
+install_now() {
+    local TITLE="Cloudflare Tunnel"
+    local DESCR="Cloudflare Tunnel 内网穿透插件，通过 Token 远程管理隧道，无需公网 IP，含断线自愈看门狗。"
+    local PLVER=$(cat ${DIR}/version)
 
-    [ -f "$SCRIPT" ] && "$SCRIPT" stop >/dev/null 2>&1
-
-    # 移除看门狗 cron 条目（按标记过滤，不影响其他计划任务）
-    if [ -f "$CRON_FILE" ]; then
-        _tmp="$CRON_FILE.ct.$$"
-        grep -v "$CRON_TAG" "$CRON_FILE" > "$_tmp" 2>/dev/null && cat "$_tmp" > "$CRON_FILE" 2>/dev/null
-        rm -f "$_tmp"
-        killall -HUP cron 2>/dev/null || killall -HUP crond 2>/dev/null || true
-    fi
-    rm -f "$HEALTH_STATE_FILE" "$RESTART_STAMP"
-
-    # 只删除本插件文件（含 root-only 凭证文件，防止 Token 残留）
-    rm -f "$SCRIPT" "$WEB" "$INITD" "$CONFIG" "$TOKEN_FILE" "$BIN" "$BINLINK" "$PID" "$LOG"
-    rm -f "$RES/icon-${MODULE}.png" "$RES/${MODULE}.css" "$RES/${MODULE}.js"
-    rm -f "$BASE/webs/${HOME_URL}" "$BASE/config.json.js"
-
-    # 清理软件中心菜单注册键 + 插件配置键
-    for _k in name title description home_url version install; do
-        dbus remove "softcenter_module_${MODULE}_${_k}" 2>/dev/null
-    done
-    dbus remove "softcenter_module_${MODULE}" 2>/dev/null
-    for _k in enable mode token name loglevel extra; do
-        dbus remove "${MODULE}_${_k}" 2>/dev/null
-    done
-
-    log "Uninstall done."
-}
-
-# ---------------------------------------------------------------------------
-# 安装
-# ---------------------------------------------------------------------------
-install() {
-    log "Installing cloudflaretunnel (self-contained, no Entware) ..."
-
-    [ -d "$BASE/scripts" ] || { log "ERROR: /koolshare not found, not a softcenter firmware."; exit 1; }
-
-    mkdir -p "$BASE/scripts" "$BASE/webs" "$BASE/init.d" "$BASE/configs" "$BASE/bin" \
-             "$RES" "$(dirname "$LOG")"
-
-    SRC=$(cd "$(dirname "$0")" && pwd)
-    copy_if_needed() {
-        _s="$1"; _d="$2"
-        if [ -f "$_s" ]; then
-            [ "$_s" = "$_d" ] && return 0
-            cp "$_s" "$_d" 2>/dev/null || log "WARN: copy $_s -> $_d failed"
-        else
-            log "WARN: $_s missing (package may be partially extracted)"
-        fi
-    }
-
-    # 内置二进制（随包提供）
-    copy_if_needed "$SRC/bin/cloudflared-linux-arm" "$BIN"
-    if [ -f "$BIN" ]; then
-        chmod 755 "$BIN"
-        log "Bundled cloudflared installed: $("$BIN" --version 2>&1 | head -n 1)"
-    else
-        log "ERROR: bundled cloudflared binary missing; plugin cannot run."
+    # 升级前先停服务：新版 config.sh 优先，兼容旧版脚本名
+    if [ -x /koolshare/scripts/${module}_config.sh ]; then
+        sh /koolshare/scripts/${module}_config.sh stop >/dev/null 2>&1
+    elif [ -x /koolshare/scripts/${module}.sh ]; then
+        sh /koolshare/scripts/${module}.sh stop >/dev/null 2>&1
     fi
 
-    # 脚本 / Web / 自启 / 静态资源
-    copy_if_needed "$SRC/scripts/cloudflaretunnel.sh" "$SCRIPT"
-    copy_if_needed "$SRC/webs/Module_cloudflaretunnel.asp" "$WEB"
-    copy_if_needed "$SRC/init.d/S99cloudflaretunnel.sh" "$INITD"
-    copy_if_needed "$SRC/res/icon-cloudflaretunnel.png" "$RES/icon-${MODULE}.png"
-    copy_if_needed "$SRC/res/cloudflaretunnel.css" "$RES/${MODULE}.css"
-    copy_if_needed "$SRC/res/cloudflaretunnel.js" "$RES/${MODULE}.js"
-    copy_if_needed "$SRC/config.json.js" "$BASE/config.json.js"
-    chmod 755 "$SCRIPT" "$INITD" 2>/dev/null
+    # 清理旧版（≤1.3.0）残留：旧脚本名、旧 S99 自启、conf/token、旧日志、旧 cron
+    rm -f /koolshare/scripts/${module}.sh \
+          /koolshare/init.d/S99${module}.sh \
+          /koolshare/configs/${module}.conf \
+          /koolshare/configs/${module}.token \
+          /koolshare/logs/cloudflared.log \
+          /koolshare/bin/${module}
+    sed -i '/cloudflaretunnel-watchdog/d; /cloudflaretunnel_watchdog/d' \
+        /var/spool/cron/crontabs/root >/dev/null 2>&1
+    cru d cloudflaretunnel_watchdog >/dev/null 2>&1
 
-    [ -f "$SCRIPT" ] && ln -sf "$SCRIPT" "$BINLINK" 2>/dev/null
+    # 铺文件：脚本 / 页面 / 图标 / 静态资源 / 内置二进制
+    mkdir -p /koolshare/res /koolshare/bin /tmp/upload
+    cp -rf ${DIR}/res/*      /koolshare/res/
+    cp -rf ${DIR}/scripts/*  /koolshare/scripts/
+    cp -rf ${DIR}/webs/*     /koolshare/webs/
+    cp -rf ${DIR}/bin/*      /koolshare/bin/
+    cp -f  ${DIR}/uninstall.sh /koolshare/scripts/uninstall_${module}.sh
+    chmod 755 /koolshare/bin/cloudflared /koolshare/scripts/${module}_*.sh 2>/dev/null
 
-    # 默认配置
-    if [ ! -f "$CONFIG" ]; then
-        cat > "$CONFIG" <<EOF
-# cloudflaretunnel runtime config
-ENABLE=0
-MODE=remote
-TOKEN=""
-NAME=""
-LOGLEVEL=info
-EXTRA=""
-EOF
-        chmod 600 "$CONFIG"
-    fi
+    # 开机自启：S98 软链指向 config.sh，固件以 start 参数调用
+    [ ! -L "/koolshare/init.d/S98${module}.sh" ] && \
+        ln -sf /koolshare/scripts/${module}_config.sh /koolshare/init.d/S98${module}.sh
 
-    # dbus 默认值：仅在键不存在时写入，避免升级/覆盖安装清空用户配置。
-    _m=$(dbus get cloudflaretunnel_mode 2>/dev/null)
-    [ "$_m" = "remote" ] || set_db cloudflaretunnel_mode remote
-    set_db_default cloudflaretunnel_enable   0
-    set_db_default cloudflaretunnel_token    ""
-    set_db_default cloudflaretunnel_name     ""
-    set_db_default cloudflaretunnel_loglevel info
-    set_db_default cloudflaretunnel_extra    ""
+    # dbus 默认值：仅空键写入，覆盖安装/升级不清空用户已保存的 Token 与开关
+    [ -z "$(dbus get ${module}_enable)" ]    && dbus set ${module}_enable=0
+    [ -z "$(dbus get ${module}_token)" ]     && dbus set ${module}_token=
+    [ -z "$(dbus get ${module}_loglevel)" ]  && dbus set ${module}_loglevel=info
+    [ -z "$(dbus get ${module}_extra)" ]     && dbus set ${module}_extra=
+    # 旧版 local 模式迁移为唯一支持的 remote（不落 conf，模式不再作为用户选项）
+    [ "$(dbus get ${module}_mode)" = "local" ] && dbus remove ${module}_mode
+    dbus set ${module}_version="${PLVER}"
 
-    # 软件中心菜单注册：必须显式写 home_url，否则软件中心无法定位 Web 页面。
-    set_db "softcenter_module_${MODULE}_name"        "$MODULE"
-    set_db "softcenter_module_${MODULE}_title"       "$TITLE"
-    set_db "softcenter_module_${MODULE}_description" "$DESC"
-    set_db "softcenter_module_${MODULE}_home_url"    "$HOME_URL"
-    set_db "softcenter_module_${MODULE}_version"     "$VERSION"
-    set_db "softcenter_module_${MODULE}_install"     "1"
+    # 软件中心菜单注册：决定插件能否在列表显示并定位到 Web 页面
+    dbus set softcenter_module_${module}_version="${PLVER}"
+    dbus set softcenter_module_${module}_install="1"
+    dbus set softcenter_module_${module}_name="${module}"
+    dbus set softcenter_module_${module}_title="${TITLE}"
+    dbus set softcenter_module_${module}_description="${DESCR}"
+    dbus set softcenter_module_${module}_home="Module_${module}.asp"
+    # 兼容部分固件读取 home_url 的约定
+    dbus set softcenter_module_${module}_home_url="Module_${module}.asp"
 
-    log "Install done. No Entware needed. Enable and set token in the Web UI."
+    echo_date "安装完成！请在软件中心打开 Cloudflare Tunnel，填写 Token 并启用。"
+    rm -rf /tmp/${module}* >/dev/null 2>&1
 }
 
-case "$ACTION" in
-    1|install|installed)   install ;;
-    0|uninstall|remove)    uninstall ;;
-    *)                     install ;;
-esac
+platform_test
+install_now
