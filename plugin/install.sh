@@ -28,20 +28,31 @@ install_now() {
     local DESCR="Cloudflare Tunnel 内网穿透插件，通过 Token 远程管理隧道，无需公网 IP，含断线自愈看门狗。"
     local PLVER=$(cat ${DIR}/version)
 
-    # 升级前先停服务：新版 config.sh 优先，兼容旧版脚本名
+    # 升级前先停服务：新版 config.sh 优先，兼容旧版脚本名（手动安装可能两版都不在）
     if [ -x /koolshare/scripts/${module}_config.sh ]; then
         sh /koolshare/scripts/${module}_config.sh stop >/dev/null 2>&1
     elif [ -x /koolshare/scripts/${module}.sh ]; then
         sh /koolshare/scripts/${module}.sh stop >/dev/null 2>&1
     fi
 
+    # 兜底：按进程名清理所有残留的 cloudflared（本插件独占该二进制，不会误杀其他进程）。
+    # 手动安装/旧版 PID 路径不一致（/var/run vs /tmp）都可能让上面的 stop 漏掉旧进程，
+    # 若不清理会出现新旧两个进程用同一 Token 抢同一隧道，浪费资源且看门狗互相干扰。
+    killall cloudflared >/dev/null 2>&1
+    sleep 1
+
     # 清理旧版（≤1.3.0）残留：旧脚本名、旧 S99 自启、conf/token、旧日志、旧 cron
+    # 以及新旧两套 PID/临时状态文件（旧 /var/run 或 /tmp，新 /tmp）
     rm -f /koolshare/scripts/${module}.sh \
           /koolshare/init.d/S99${module}.sh \
           /koolshare/configs/${module}.conf \
           /koolshare/configs/${module}.token \
           /koolshare/logs/cloudflared.log \
-          /koolshare/bin/${module}
+          /koolshare/bin/${module} \
+          /koolshare/res/${module}.css /koolshare/res/${module}.js \
+          /var/run/${module}.pid /tmp/${module}.pid \
+          /tmp/${module}.token /tmp/${module}.health \
+          /tmp/${module}.lastrestart
     sed -i '/cloudflaretunnel-watchdog/d; /cloudflaretunnel_watchdog/d' \
         /var/spool/cron/crontabs/root >/dev/null 2>&1
     cru d cloudflaretunnel_watchdog >/dev/null 2>&1
