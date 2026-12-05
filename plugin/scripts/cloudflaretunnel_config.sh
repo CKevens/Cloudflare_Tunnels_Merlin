@@ -34,7 +34,7 @@ CRON_NAME=cloudflaretunnel_watchdog
 LOG_MAX_KB=${cloudflaretunnel_log_maxkb:-2048}
 UNHEALTHY_RESTART_MIN=${cloudflaretunnel_unhealthy_min:-5}
 RESTART_COOLDOWN_SEC=${cloudflaretunnel_cooldown:-300}
-VERSION=1.0.0
+VERSION=1.0.1
 
 # 二进制路径自愈：历史故障中包内文件名为 cloudflared-linux-arm，而脚本引用
 # /koolshare/bin/cloudflared，且文件缺执行位，导致 "内置 cloudflared 不存在或不可执行"。
@@ -60,8 +60,10 @@ dbg() { echo_date "$*" | tee -a "$LOG_FILE" >/dev/null 2>&1; }
 # ---------------------------------------------------------------------------
 # 通知（cloudflare-notify）：上线 / 离线推送
 # 接口：GET https://ntfy.588816.xyz/send?token=...&title=...&content=...
-# 安全：token 与消息全部写入 600 权限的 curl 配置文件，用 -K 读取，
-#       不出现在进程命令行（ps 不可见），与隧道 Token 的保护方式一致。
+# 传输：curl 优先（可用 -K 配置文件，token 不进命令行）；
+#       梅林 / ASUSGO 等固件默认不带 curl，回退 busybox wget（固件标配）。
+#       wget 无 --data-urlencode，改用纯 shell 的 urlencode() 逐字节 %XX 编码，
+#       中文 / 空格 / & 等全部安全编码，已实测与 curl 路径同样送达企微。
 # 去重：上次推送的连接状态写入 /tmp，仅在状态翻转时通知，避免看门狗刷屏。
 # ---------------------------------------------------------------------------
 NOTIFY_URL="https://ntfy.588816.xyz/send"
@@ -69,28 +71,50 @@ NOTIFY_CFG=/tmp/${NAME}.notify.cfg
 NOTIFY_STATE=/tmp/${NAME}.notify_state
 NOTIFY_SOURCE="${NAME}"
 
+# 纯 shell URL 编码：逐字节转 %XX（od 是 busybox 标配，无需 python/perl）
+urlencode() {
+    printf '%s' "$1" | od -An -tx1 -v | tr -d ' \n' | sed 's/../%&/g'
+}
+
 send_notify() {
     _title="$1"
     _body="$2"
     [ -n "$cloudflaretunnel_notify_token" ] || return 0
-    command -v curl >/dev/null 2>&1 || { dbg "通知跳过：路由器缺少 curl"; return 1; }
-    umask 077
-    {
-        printf 'url = "%s"\n' "$NOTIFY_URL"
-        printf 'get\n'
-        printf 'silent\n'
-        printf 'show-error\n'
-        printf 'max-time = 15\n'
-        printf 'output = "/dev/null"\n'
-        printf 'data-urlencode = "token=%s"\n' "$cloudflaretunnel_notify_token"
-        printf 'data-urlencode = "title=%s"\n' "$_title"
-        printf 'data-urlencode = "content=%s"\n' "$_body"
-        printf 'data-urlencode = "source=%s"\n' "$NOTIFY_SOURCE"
-    } > "$NOTIFY_CFG"
-    chmod 600 "$NOTIFY_CFG" 2>/dev/null
-    curl -K "$NOTIFY_CFG" >/dev/null 2>&1
-    _rc=$?
-    rm -f "$NOTIFY_CFG"
+
+    if command -v curl >/dev/null 2>&1; then
+        # 路径 A：curl —— token 与消息写入 600 权限配置文件，用 -K 读取，
+        # 不出现在进程命令行（ps 不可见），与隧道 Token 的保护方式一致。
+        umask 077
+        {
+            printf 'url = "%s"\n' "$NOTIFY_URL"
+            printf 'get\n'
+            printf 'silent\n'
+            printf 'show-error\n'
+            printf 'max-time = 15\n'
+            printf 'output = "/dev/null"\n'
+            printf 'data-urlencode = "token=%s"\n' "$cloudflaretunnel_notify_token"
+            printf 'data-urlencode = "title=%s"\n' "$_title"
+            printf 'data-urlencode = "content=%s"\n' "$_body"
+            printf 'data-urlencode = "source=%s"\n' "$NOTIFY_SOURCE"
+        } > "$NOTIFY_CFG"
+        chmod 600 "$NOTIFY_CFG" 2>/dev/null
+        curl -K "$NOTIFY_CFG" >/dev/null 2>&1
+        _rc=$?
+        rm -f "$NOTIFY_CFG"
+    elif command -v wget >/dev/null 2>&1; then
+        # 路径 B：busybox wget —— 固件标配，无 curl 时自动走这里。
+        # 编码后的 URL 含 token，会出现在 wget 命令行（短暂、仅推送瞬间），
+        # 这是无 curl 固件下无法用 -K 配置文件的必要妥协。
+        _q="token=$(urlencode "$cloudflaretunnel_notify_token")"
+        _q="${_q}&title=$(urlencode "$_title")"
+        _q="${_q}&content=$(urlencode "$_body")"
+        _q="${_q}&source=$(urlencode "$NOTIFY_SOURCE")"
+        wget -q -O /dev/null "${NOTIFY_URL}?${_q}" >/dev/null 2>&1
+        _rc=$?
+    else
+        dbg "通知跳过：路由器既无 curl 也无 wget，无法发送"
+        return 1
+    fi
     return $_rc
 }
 
