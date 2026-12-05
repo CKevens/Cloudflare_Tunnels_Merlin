@@ -26,28 +26,11 @@
 CT_SEND_URL="https://ntfy.588816.xyz/send"
 CT_SEND_SOURCE="cloudflaretunnel"
 
-# 纯 shell URL 编码：逐字节转 %XX（od 是 busybox 标配，无需 python/perl）
-# 关键修复：部分 busybox 的 od 即使带 -An 也会在每行输出地址前缀（形如
-# "0000000 37 33 31 61 ..."）。若直接 tr+sed，前缀会被当成字节编成
-# %00%00%00%0...，服务端收到错误 token → 401 invalid token（已实测复现）。
-# 这里先剥离可能的地址前缀，再做编码。
-_ct_urlencode() {
-    printf '%s' "$1" \
-        | od -An -tx1 -v 2>/dev/null \
-        | sed -e 's/^[[:space:]]*[0-9A-Fa-f]\{6,\}[[:space:]][[:space:]]*//' \
-        | tr -d ' \t\n' \
-        | sed 's/../%&/g'
-}
-
-# URL query 值编码：仅 [A-Za-z0-9_.-] 安全字符裸传（hex / base64url token
-# 都属于此类），其余（中文标题/正文等）才做 %XX 编码。
-# 好处：token 不再经过 od 编码链路，从根本上规避 busybox od 差异导致的 401。
-_ct_urlparam() {
-    case "$1" in
-        *[!A-Za-z0-9_.-]*) _ct_urlencode "$1" ;;
-        *) printf '%s' "$1" ;;
-    esac
-}
+# 说明（v1.1.2）：不再用 shell（od/sed）自行做 URL 编码。
+# 历史故障：busybox 的 od -An -tx1 -v 会输出地址前缀 → token 被编成 %00... → 401；
+# 改用的 sed '\{6,\}' 区间量词在 busybox sed 又不支持 → 管道断流 → title/content 变空 → 400。
+# 最终方案：交给 curl 内置的 --data-urlencode 编码（固件 curl 已由 base.sh 证明可用），
+# 彻底不依赖 od/sed，中文/空格/& 全部由 curl 正确编码。
 
 # 去除首尾空白（空格/Tab/CR/LF）——Web 表单复制粘贴最易把 token 带脏，导致 401
 _ct_trim() {
@@ -110,15 +93,21 @@ cloudflaretunnel_send_msg() {
         return 0
     fi
 
-    _url="${CT_SEND_URL}?token=$(_ct_urlparam "$_tok")&title=$(_ct_urlparam "$_title")&content=$(_ct_urlparam "$_content")&source=$(_ct_urlparam "$CT_SEND_SOURCE")&type=$(_ct_urlparam "$_msg_type")"
-
     _out="/tmp/${NAME:-cloudflaretunnel}.snd_out.$$"
     _errfile="/tmp/${NAME:-cloudflaretunnel}.snd_err.$$"
     _codefile="/tmp/${NAME:-cloudflaretunnel}.snd_code.$$"
     : > "$_out" 2>/dev/null; : > "$_errfile" 2>/dev/null
 
-    # 裸 curl + -w 捕获状态码；保留响应体（401 的 {"ok":false,"error":"invalid token"} 要能被记录）
-    curl -s -m 15 -o "$_out" -w '%{http_code}' "$_url" >"$_codefile" 2>>"$_errfile"
+    # curl -G --data-urlencode：由 curl 负责 URL 编码（中文/空格/& 全部安全），
+    # 彻底不依赖 busybox 的 od/sed（历史 401/400 根因）。-w 捕获 HTTP 状态码，
+    # 响应体保留在 $_out 供 ok:true 校验与 401 诊断。
+    curl -s -m 15 -G \
+        --data-urlencode "token=$_tok" \
+        --data-urlencode "title=$_title" \
+        --data-urlencode "content=$_content" \
+        --data-urlencode "source=$CT_SEND_SOURCE" \
+        --data-urlencode "type=$_msg_type" \
+        -o "$_out" -w '%{http_code}' "$CT_SEND_URL" >"$_codefile" 2>>"$_errfile"
     _crc=$?
     _httpcode=$(cat "$_codefile" 2>/dev/null | tr -d '\r\n')
     rm -f "$_codefile"
