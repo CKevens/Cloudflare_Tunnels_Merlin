@@ -186,21 +186,21 @@ function get_log(){
         <tr>
             <th>通知方式</th>
             <td>
-                <div class="ct-hint" style="margin:0 0 4px;"><b>二选一</b>：填「通知 Webhook URL」可接任意服务；或使用下方「通知 Token」自动对接 cloudflare-notify。两者都填时优先用 Webhook URL。留空则不推送。</div>
+                <div class="ct-hint" style="margin:0 0 4px;"><b>二选一，推荐第一种</b>：填「通知 Webhook URL」接任意服务（企微 / 钉钉 / 飞书自动识别，国内直连更稳定）；或只填「通知 Token」对接 cloudflare-notify。两者都填时优先用 Webhook URL。留空则不推送。</div>
             </td>
         </tr>
         <tr>
             <th>通知 Webhook URL</th>
             <td>
-                <input id="cloudflaretunnel_notify_url" class="input_ss_table" style="width:420px" type="text" autocomplete="off" placeholder="https://.../send 或 RouterHook / 方糖 / 企业微信群机器人 URL">
-                <div class="ct-hint">任意完整 URL：cloudflare-notify 的 <code>/send?token=...</code>、RouterHook 兼容端点 <code>/api/routerhook/manuINFO</code>、方糖 <code>/&lt;key&gt;.send</code>、企微群机器人等。消息自动以 title/content/text/desp/source 参数附加。</div>
+                <input id="cloudflaretunnel_notify_url" class="input_ss_table" style="width:420px" type="text" autocomplete="off" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...">
+                <div class="ct-hint"><b>推荐：企业微信群机器人 Webhook</b>（群聊 → 右上角「…」→ 群机器人 → 添加 → 复制 Webhook 地址），整条粘贴到本框即可，插件自动用 POST JSON 发送，已实测送达。<br>也支持钉钉 / 飞书群机器人（同样自动识别）、cloudflare-notify 的 <code>/send?token=...</code>、RouterHook 端点、方糖 <code>/&lt;key&gt;.send</code> 等；这类 URL 以 title/content/text/desp/source 参数附加。</div>
             </td>
         </tr>
         <tr>
             <th>通知 Token</th>
             <td>
                 <input id="cloudflaretunnel_notify_token" class="input_ss_table" style="width:420px" type="password" autocomplete="off" placeholder="仅 cloudflare-notify 的 SEND_TOKEN">
-                <div class="ct-hint">简化方式：只填 SEND_TOKEN 即自动发往 cloudflare-notify。上线 / 离线 / 状态未知 / 异常都会推送，状态未变化不重复；消息送达会在日志里显示 HTTP 状态码。</div>
+                <div class="ct-hint">简化方式：只填 SEND_TOKEN 即自动发往 cloudflare-notify（<code>ntfy.588816.xyz</code>）。若日志出现 <code>HTTP 000</code>，说明路由器到该域名链路不通，请改用上方企业微信 Webhook。上线 / 离线 / 状态未知 / 异常都会推送，状态未变化不重复。</div>
             </td>
         </tr>
     </table>
@@ -214,7 +214,7 @@ function get_log(){
         <input class="button_gen" type="button" onclick="test_notify()" value="测试通知">
         <input class="button_gen" type="button" onclick="clear_log()" value="清除日志">
     </div>
-    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知会先保存当前填写的 Token 再发送。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
+    <div class="ct-hint" style="margin:6px 0;">更改配置后请先“提交”，再按需“重启”使其生效；看门狗每 2 分钟自动检查并自愈。测试通知会先保存当前填写的配置再发送；日志显示 <code>测试通知成功：服务端已确认接收</code> 才算送达。<br>卸载提示：软件中心要求插件处于“关闭”状态才能卸载。请先点击“停止”（会同时关闭启用开关），再到软件中心卸载；若仍被拦截，请取消勾选“启用插件”并“提交”。</div>
 
     <div style="margin:10px 5px;" class="splitLine"></div>
     <div style="margin:8px 0;">隧道连通性：<span id="ct_health" class="ct-badge ct-warn">检测中...</span></div>
